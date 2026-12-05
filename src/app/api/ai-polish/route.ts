@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { smartPolishBullet } from '@/lib/atsAuditor';
 
-// Ordered list of active Groq text-generation models (resilient across model updates!)
+// Ordered list of top Groq text-generation models (resilient across Groq model deprecations!)
 const GROQ_CANDIDATE_MODELS = [
   'openai/gpt-oss-120b',
   'qwen/qwen3.8-27b',
@@ -20,6 +20,13 @@ function cleanLlmBulletOutput(raw: string): string {
     .replace(/^[-•*]\s*/, '')
     .replace(/^["']+|["']+$/g, '')
     .trim();
+}
+
+export async function GET() {
+  return NextResponse.json({
+    serverGroqConfigured: Boolean(process.env.GROQ_API_KEY?.trim()),
+    serverGeminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -56,6 +63,7 @@ export async function POST(req: NextRequest) {
             body: JSON.stringify({
               model: modelId,
               temperature: 0.3,
+              // Reasoning models (gpt-oss / qwen3) spend internal reasoning tokens before final text!
               max_tokens: isReasoningModel ? 650 : 180,
               messages: [
                 {
@@ -81,6 +89,7 @@ export async function POST(req: NextRequest) {
               }
             }
           } else if (res.status === 401 || res.status === 403) {
+            // Invalid API key — no need to try other models
             break;
           }
         } catch {
@@ -124,6 +133,7 @@ export async function POST(req: NextRequest) {
               });
             }
           } else if (res.status === 400 || res.status === 403) {
+            // 400 on invalid key, 404 on retired model — only break on invalid key
             const errTxt = await res.text().catch(() => '');
             if (/api_key_invalid|API key not valid/i.test(errTxt)) break;
           }

@@ -91,6 +91,134 @@ function buildSuggestedBullets(name: string, desc: string, stack: string, homepa
   return bullets;
 }
 
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&hellip;|…/g, '...')
+    .trim();
+}
+
+// Zero-API-Limit Public HTML Fallback when shared cloud IPs (Render / Vercel) hit GitHub's 60 req/hr unauthenticated REST limit!
+async function fetchGitHubViaPublicHtmlFallback(username: string): Promise<{
+  user: { name: string; bio: string; blog: string; public_repos: number; followers: number };
+  rawRepos: Array<{
+    name: string;
+    description: string | null;
+    html_url: string;
+    homepage: string | null;
+    language: string | null;
+    topics: string[];
+    stargazers_count: number;
+    pushed_at: string;
+    fork: boolean;
+    default_branch: string;
+  }>;
+}> {
+  const htmlRes = await fetch(`https://github.com/${encodeURIComponent(username)}?tab=repositories`, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      Accept: 'text/html,application/xhtml+xml',
+    },
+    cache: 'no-store',
+  });
+
+  if (htmlRes.status === 404) {
+    throw new Error(`GitHub user "@${username}" not found.`);
+  }
+  if (!htmlRes.ok) {
+    throw new Error('GitHub is temporarily unreachable. Please try again in a moment.');
+  }
+
+  const html = await htmlRes.text();
+  const fullNameMatch = html.match(/class="p-name vcard-fullname[^"]*"[^>]*>\s*([^<]*?)\s*<\/span>/i);
+  const bioMatch = html.match(/class="p-note user-profile-bio[^"]*"[^>]*>(?:<div>)?([\s\S]*?)(?:<\/div>)?<\/div>/i);
+  const blogMatch = html.match(/itemprop="url"[^>]*>\s*<a[^>]*href="([^"]+)"/i);
+
+  const blocks = html.split('<li class="col-12').slice(1);
+  const parsedBlocks = blocks
+    .map((b) => {
+      const nameM = b.match(/itemprop="name codeRepository"[^>]*>\s*([^<\s]+)/i);
+      if (!nameM) return null;
+      const repoName = decodeHtmlEntities(nameM[1]);
+      const descM = b.match(/itemprop="description"[^>]*>([\s\S]*?)<\/p>/i);
+      const langM = b.match(/itemprop="programmingLanguage"[^>]*>\s*([^<]+?)\s*<\/span>/i);
+      const starM = b.match(/\/stargazers"[^>]*>[\s\S]*?<\/svg>\s*([\d,]+)/i);
+      const timeM = b.match(/<relative-time[^>]*datetime="([^"]+)"/i);
+      const isFork = /Forked from/i.test(b);
+      return {
+        name: repoName,
+        description: descM ? decodeHtmlEntities(descM[1].replace(/<[^>]+>/g, '')) : '',
+        html_url: `https://github.com/${username}/${repoName}`,
+        homepage: '',
+        language: langM ? decodeHtmlEntities(langM[1]) : null,
+        topics: [] as string[],
+        stargazers_count: starM ? parseInt(starM[1].replace(/,/g, ''), 10) || 0 : 0,
+        pushed_at: timeM ? timeM[1] : new Date().toISOString(),
+        fork: isFork,
+        default_branch: 'main',
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  // Fetch exact non-truncated description, live website (homepage), and topics from top 8 non-fork repo pages concurrently!
+  const topNonFork = parsedBlocks.filter((r) => !r.fork && r.name.toLowerCase() !== username.toLowerCase()).slice(0, 8);
+  await Promise.all(
+    topNonFork.map(async (repo) => {
+      try {
+        const rPage = await fetch(`https://github.com/${encodeURIComponent(username)}/${encodeURIComponent(repo.name)}`, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            Accept: 'text/html',
+          },
+          cache: 'no-store',
+        });
+        if (!rPage.ok) return;
+        const rHtml = await rPage.text();
+        // Extract embedded JSON or sidebar link for website/homepage
+        const jsonWeb = rHtml.match(/"website":"(https?:\/\/[^"]+)"/);
+        const domWeb = rHtml.match(/class="[^"]*websiteLink[^"]*"[^>]*title="(https?:\/\/[^"]+)"/);
+        if (jsonWeb?.[1]) repo.homepage = jsonWeb[1];
+        else if (domWeb?.[1]) repo.homepage = domWeb[1];
+
+        // Extract full non-truncated description if available
+        const jsonDesc = rHtml.match(/"description":"((?:\\.|[^"\\])*)"/);
+        if (jsonDesc?.[1] && jsonDesc[1].length > (repo.description?.length || 0)) {
+          try {
+            repo.description = JSON.parse(`"${jsonDesc[1]}"`);
+          } catch {
+            // keep existing description
+          }
+        }
+
+        // Extract repo topics if present
+        const topicMatches = Array.from(rHtml.matchAll(/class="topic-tag topic-tag-link[^"]*"[^>]*>\s*([^<\s]+)\s*<\/a>/g));
+        if (topicMatches.length > 0) {
+          repo.topics = Array.from(new Set(topicMatches.map((m) => m[1].trim()).filter(Boolean)));
+        }
+      } catch {
+        // ignore individual repo HTML timeout
+      }
+    })
+  );
+
+  return {
+    user: {
+      name: fullNameMatch ? decodeHtmlEntities(fullNameMatch[1]) : '',
+      bio: bioMatch ? decodeHtmlEntities(bioMatch[1].replace(/<[^>]+>/g, '')) : '',
+      blog: blogMatch ? decodeHtmlEntities(blogMatch[1]) : '',
+      public_repos: parsedBlocks.length,
+      followers: 0,
+    },
+    rawRepos: parsedBlocks,
+  };
+}
+
 // --- 1. GITHUB IMPORTER ---
 async function importGitHub(urlObj: URL): Promise<UniversalImportResult> {
   const username = urlObj.pathname.split('/').filter(Boolean)[0] || '';
@@ -111,12 +239,24 @@ async function importGitHub(urlObj: URL): Promise<UniversalImportResult> {
     }),
   ]);
 
-  if (!userRes.ok) {
-    throw new Error(userRes.status === 404 ? `GitHub user "@${username}" not found.` : 'GitHub API error or rate limit.');
+  if (userRes.status === 404) {
+    throw new Error(`GitHub user "@${username}" not found.`);
   }
 
-  const user = await userRes.json();
-  const rawRepos = reposRes.ok ? await reposRes.json() : [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let user: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let rawRepos: any[];
+
+  if (userRes.ok && reposRes.ok) {
+    user = await userRes.json();
+    rawRepos = await reposRes.json();
+  } else {
+    // Shared cloud host IP hit GitHub's 60 req/hr unauthenticated REST limit — seamlessly switch to public HTML fallback!
+    const fallback = await fetchGitHubViaPublicHtmlFallback(username);
+    user = fallback.user;
+    rawRepos = fallback.rawRepos;
+  }
 
   const advice: string[] = [];
   if (!user.name) advice.push('GitHub Display Name is blank — add your full name in GitHub profile settings.');
