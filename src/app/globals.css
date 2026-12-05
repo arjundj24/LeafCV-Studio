@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm 0 12mm 0;
+  }
+
+  @page :first {
+    margin-top: 0;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  #cv-print-sheet {
+    box-shadow: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    min-height: auto !important;
+  }
+
+  #cv-print-sheet section > div > div,
+  #cv-print-sheet section li {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
