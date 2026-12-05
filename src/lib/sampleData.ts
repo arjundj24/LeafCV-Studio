@@ -25,9 +25,9 @@ export const SAMPLE_ARJUN_CV: CVData = {
   basics: {
     fullName: 'ARJUN DEV J',
     collegeOrTitle: 'NSS College of Engineering, Palakkad',
-    email: 'sskzm5995@gmail.com',
-    secondaryEmail: '24b821@nssce.ac.in',
-    phone: '+91 9446590555',
+    email: 'arjun.dev@example.com',
+    secondaryEmail: 'student@college.ac.in',
+    phone: '+91 98765 43210',
     location: 'Kerala, India',
     githubUrl: 'https://github.com/arjundj24',
     linkedinUrl: 'https://www.linkedin.com/in/arjun-dev-j-352b12348/',

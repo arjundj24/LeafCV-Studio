@@ -66,7 +66,7 @@ type EditorSection =
   | `custom-${string}`;
 
 export default function LeafCVStudio() {
-  const [cv, setCv] = useState<CVData>(SAMPLE_ARJUN_CV);
+  const [cv, setCv] = useState<CVData>(BLANK_STUDENT_CV);
   const [step, setStep] = useState<MainStep>('setup');
   const [section, setSection] = useState<EditorSection>('basics');
   const [showLatexModal, setShowLatexModal] = useState(false);
@@ -488,7 +488,43 @@ export default function LeafCVStudio() {
 
       // Auto-sync smart header fields & achievements when recommended!
       setCv((prev) => {
-        const nextBasics = { ...prev.basics };
+        // Guard against leaking the default SAMPLE_ARJUN_CV or BLANK_STUDENT_CV placeholders when a different user pastes their own GitHub/LinkedIn/LeetCode link!
+        const isStillUntouchedArjunSample =
+          !hasUserUploadedCv &&
+          importedSources.length === 0 &&
+          prev.basics.fullName.trim().toUpperCase() === 'ARJUN DEV J' &&
+          !data.profileUrl.toLowerCase().includes('arjundj24') &&
+          !data.profileUrl.toLowerCase().includes('arjun-dev-j');
+
+        const baseCv: CVData = isStillUntouchedArjunSample
+          ? {
+              ...BLANK_STUDENT_CV,
+              template: prev.template,
+              customFormat: prev.customFormat,
+              customSections: prev.customSections,
+              sectionTitles: prev.sectionTitles,
+              basics: {
+                ...BLANK_STUDENT_CV.basics,
+                fullName: '',
+                email: '',
+                secondaryEmail: '',
+                phone: '',
+                location: '',
+                githubUrl: '',
+                linkedinUrl: '',
+                leetcodeUrl: '',
+                portfolioUrl: '',
+              },
+              education: [],
+              projects: [],
+              skills: [],
+              achievements: [],
+              softSkills: '',
+              currentFocus: '',
+            }
+          : prev;
+
+        const nextBasics = { ...baseCv.basics };
         if (data.displayName && (nextBasics.fullName === 'YOUR FULL NAME' || !nextBasics.fullName.trim())) {
           nextBasics.fullName = data.displayName.toUpperCase();
         }
@@ -516,7 +552,7 @@ export default function LeafCVStudio() {
         }
 
         // Remove starter sample placeholder achievement if still untouched when importing real profile data
-        const nextAchievements = prev.achievements.filter((a) => a.id !== 'ach-1');
+        const nextAchievements = baseCv.achievements.filter((a) => a.id !== 'ach-b1');
         for (const ach of data.suggestedAchievements) {
           if (!nextAchievements.some((a) => a.title === ach.title)) {
             nextAchievements.unshift({
@@ -529,7 +565,7 @@ export default function LeafCVStudio() {
         }
 
         return {
-          ...prev,
+          ...baseCv,
           basics: nextBasics,
           achievements: nextAchievements,
         };
@@ -946,11 +982,11 @@ export default function LeafCVStudio() {
                     setImportedSources([]);
                     setImportedFiles([]);
                     setReposAddedSuccess('');
-                    showToast("Loaded Arjun's full Overleaf CV!");
+                    showToast('Loaded Demo Engineering CV!');
                   }}
                   className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50"
                 >
-                  Load Arjun&apos;s CV
+                  Load Demo Engineering CV
                 </button>
               </div>
             </div>
