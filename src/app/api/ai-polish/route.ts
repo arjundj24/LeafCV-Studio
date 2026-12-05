@@ -1,6 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { smartPolishBullet } from '@/lib/atsAuditor';
 
+// Ordered list of active Groq text-generation models (resilient across model updates!)
+const GROQ_CANDIDATE_MODELS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
+];
+
+function cleanLlmBulletOutput(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim()
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .pop()!
+    .replace(/^[-•*]\s*/, '')
+    .replace(/^["']+|["']+$/g, '')
+    .trim();
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -11,72 +32,103 @@ export async function POST(req: NextRequest) {
     }
 
     const trimmedUserKey = apiKey.trim();
-    const groqKey =
-      (provider === 'groq' ? trimmedUserKey : '') || process.env.GROQ_API_KEY || '';
-    const geminiKey =
-      (provider === 'gemini' ? trimmedUserKey : '') || process.env.GEMINI_API_KEY || '';
+    const groqKey = ((provider === 'groq' ? trimmedUserKey : '') || process.env.GROQ_API_KEY || '')
+      .replace(/^["']+|["']+$/g, '')
+      .trim();
+    const geminiKey = ((provider === 'gemini' ? trimmedUserKey : '') || process.env.GEMINI_API_KEY || '')
+      .replace(/^["']+|["']+$/g, '')
+      .trim();
 
-    // 1. If Groq key is available (selected by user OR configured on server), run live Llama-3.3-70B engineering rewrite
+    // 1. If Groq key is available (selected by user OR configured on server), run live Groq LLM engineering rewrite
     if (groqKey && (provider === 'groq' || !geminiKey)) {
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${groqKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'llama-3.3-70b-versatile',
-          temperature: 0.3,
-          max_tokens: 180,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'You are a Senior Software Engineering Resume Editor. Rewrite the user resume bullet into ONE crisp, ATS-friendly, high-impact engineering bullet point using the XYZ formula (Action Verb + Technical Implementation + Concrete Impact). Do NOT invent fake numbers; keep facts truthful. Return ONLY the rewritten single sentence without quotes or bullet symbols.',
+      for (const modelId of GROQ_CANDIDATE_MODELS) {
+        try {
+          const isReasoningModel = /gpt-oss|qwen/i.test(modelId);
+          const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${groqKey}`,
+              'Content-Type': 'application/json',
+              'User-Agent': 'LeafCV-Studio/1.0',
+              Accept: 'application/json',
             },
-            {
-              role: 'user',
-              content: `Tech Stack: ${techStack}\nDraft Bullet: ${bullet}`,
-            },
-          ],
-        }),
-      });
+            cache: 'no-store',
+            body: JSON.stringify({
+              model: modelId,
+              temperature: 0.3,
+              max_tokens: isReasoningModel ? 650 : 180,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are a Senior Software Engineering Resume Editor. Rewrite the user resume bullet into ONE crisp, ATS-friendly, high-impact engineering bullet point using the XYZ formula (Action Verb + Technical Implementation + Concrete Impact). Do NOT invent fake numbers; keep facts truthful. Return ONLY the rewritten single sentence without quotes or bullet symbols.',
+                },
+                {
+                  role: 'user',
+                  content: `Tech Stack: ${techStack}\nDraft Bullet: ${bullet}`,
+                },
+              ],
+            }),
+          });
 
-      if (res.ok) {
-        const data = await res.json();
-        const text = data?.choices?.[0]?.message?.content?.trim();
-        if (text) {
-          return NextResponse.json({ polished: text.replace(/^[-•*]\s*/, ''), mode: 'groq-llm' });
+          if (res.ok) {
+            const data = await res.json();
+            const rawText = data?.choices?.[0]?.message?.content?.trim();
+            if (rawText) {
+              const cleaned = cleanLlmBulletOutput(rawText);
+              if (cleaned.length >= 15) {
+                return NextResponse.json({ polished: cleaned, mode: 'groq-llm', model: modelId });
+              }
+            }
+          } else if (res.status === 401 || res.status === 403) {
+            break;
+          }
+        } catch {
+          // Try next Groq candidate model
         }
       }
     }
 
     // 2. If Gemini key is available (selected by user OR configured on server via GEMINI_API_KEY)
     if (geminiKey) {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
+      for (const gemModel of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+        try {
+          const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${gemModel}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({
+                contents: [
                   {
-                    text: `Rewrite this resume bullet into ONE crisp, ATS-friendly software engineering bullet point starting with a strong past-tense action verb. Do not invent fake metrics. Return ONLY the sentence.\nTech stack: ${techStack}\nDraft: ${bullet}`,
+                    parts: [
+                      {
+                        text: `Rewrite this resume bullet into ONE crisp, ATS-friendly software engineering bullet point starting with a strong past-tense action verb. Do not invent fake metrics. Return ONLY the sentence.\nTech stack: ${techStack}\nDraft: ${bullet}`,
+                      },
+                    ],
                   },
                 ],
-              },
-            ],
-          }),
-        }
-      );
+              }),
+            }
+          );
 
-      if (res.ok) {
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) {
-          return NextResponse.json({ polished: text.replace(/^[-•*]\s*/, ''), mode: 'gemini-llm' });
+          if (res.ok) {
+            const data = await res.json();
+            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+            if (text) {
+              return NextResponse.json({
+                polished: cleanLlmBulletOutput(text),
+                mode: 'gemini-llm',
+                model: gemModel,
+              });
+            }
+          } else if (res.status === 400 || res.status === 403) {
+            const errTxt = await res.text().catch(() => '');
+            if (/api_key_invalid|API key not valid/i.test(errTxt)) break;
+          }
+        } catch {
+          // Try next Gemini model
         }
       }
     }
