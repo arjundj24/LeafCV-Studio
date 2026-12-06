@@ -127,6 +127,7 @@ export default function LeafCVStudio() {
 
   // AI Polisher State
   const [showAiDrawer, setShowAiDrawer] = useState(false);
+  const [showHeaderAiMenu, setShowHeaderAiMenu] = useState(false);
   const [aiProvider, setAiProvider] = useState<'groq' | 'gemini'>('groq');
   const [aiKey, setAiKey] = useState('');
   const [aiKeySavedBanner, setAiKeySavedBanner] = useState('');
@@ -1403,11 +1404,14 @@ export default function LeafCVStudio() {
           </button>
         </nav>
 
-        {/* Right Primary Actions: Multi-CV Versions + Backup + Direct Overleaf Launch + ZIP */}
+        {/* Right Primary Actions: Multi-CV Versions + AI Key + Backup + Direct Overleaf Launch + ZIP */}
         <div className="flex flex-wrap items-center gap-2 relative">
           <button
             type="button"
-            onClick={() => setShowVersionsMenu((v) => !v)}
+            onClick={() => {
+              setShowVersionsMenu((v) => !v);
+              setShowHeaderAiMenu(false);
+            }}
             className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition"
             title="Save & switch between multiple CV versions (Campus, SWE, AI/ML) or backup as JSON"
           >
@@ -1419,6 +1423,146 @@ export default function LeafCVStudio() {
               </span>
             )}
           </button>
+
+          {/* Global AI Key Popover Button (Visible on Step 1, Step 2, and Step 3!) */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowHeaderAiMenu((v) => !v);
+              setShowVersionsMenu(false);
+            }}
+            className={`px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition ${
+              aiKey.trim()
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : serverAiStatus.groq || serverAiStatus.gemini
+                ? 'border-indigo-200 bg-indigo-50/70 text-indigo-800 hover:bg-indigo-100'
+                : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
+            }`}
+            title="Add or manage your Groq / Gemini API key for AI Bullet Polishing"
+          >
+            <KeyRound className="w-4 h-4 text-indigo-600" />
+            <span>{aiKey.trim() ? 'AI Key ✓' : 'AI Key'}</span>
+          </button>
+
+          {showHeaderAiMenu && (
+            <div className="absolute right-0 top-12 z-50 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 space-y-3 text-left">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">AI API Key Settings (Groq / Gemini)</h4>
+                  <p className="text-[11px] text-slate-500">
+                    Used when polishing project &amp; internship bullets into crisp ATS lines
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHeaderAiMenu(false)}
+                  className="text-xs font-bold text-slate-400 hover:text-slate-700 px-1.5"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {(serverAiStatus.groq || serverAiStatus.gemini) && !aiKey.trim() && (
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-800">
+                  ✓ Server Cloud AI ({serverAiStatus.groq ? 'Groq 120B' : 'Gemini Flash'}) is active by default — or paste your own key below!
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-600 mr-1">Provider:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiProvider('groq');
+                    try {
+                      localStorage.setItem('leafcv_ai_provider', 'groq');
+                    } catch {}
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold border transition ${
+                    aiProvider === 'groq'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Groq (gsk_...)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiProvider('gemini');
+                    try {
+                      localStorage.setItem('leafcv_ai_provider', 'gemini');
+                    } catch {}
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold border transition ${
+                    aiProvider === 'gemini'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Gemini (AIza...)
+                </button>
+              </div>
+
+              <input
+                type="password"
+                value={aiKey}
+                placeholder={
+                  aiProvider === 'groq'
+                    ? 'Paste Groq API key (gsk_...) — saved in your browser'
+                    : 'Paste Gemini API key (AIzaSy...) — saved in your browser'
+                }
+                onChange={(e) => {
+                  setAiKey(e.target.value);
+                  setAiKeySavedBanner('');
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:outline-none focus:border-indigo-600"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleaned = aiKey.trim();
+                    try {
+                      if (cleaned) {
+                        localStorage.setItem('leafcv_ai_key', cleaned);
+                        localStorage.setItem('leafcv_ai_provider', aiProvider);
+                        setAiKeySavedBanner(`✓ Saved ${aiProvider.toUpperCase()} API key in this browser!`);
+                        showToast(`Saved ${aiProvider.toUpperCase()} API key!`);
+                      } else {
+                        localStorage.removeItem('leafcv_ai_key');
+                        setAiKeySavedBanner('Cleared personal key.');
+                      }
+                    } catch {}
+                  }}
+                  className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition"
+                >
+                  Save API Key
+                </button>
+                {aiKey.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiKey('');
+                      try {
+                        localStorage.removeItem('leafcv_ai_key');
+                      } catch {}
+                      setAiKeySavedBanner('Cleared personal key.');
+                      showToast('Cleared personal AI API key');
+                    }}
+                    className="py-2 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {aiKeySavedBanner && (
+                <p className="text-[11px] font-semibold text-emerald-700">{aiKeySavedBanner}</p>
+              )}
+            </div>
+          )}
 
           {showVersionsMenu && (
             <div className="absolute right-0 top-12 z-50 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 space-y-3.5 text-left">
