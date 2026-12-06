@@ -6,6 +6,12 @@ export const DEFAULT_CUSTOM_FORMAT: CustomFormatConfig = {
   fontFamily: 'sans',
   accentColor: '#1A3688',
   sectionRule: 'thick-gray',
+  ruleThickness: 'medium',
+  headerDivider: false,
+  fontSizeScale: 'normal',
+  lineSpacing: 'normal',
+  pageMargins: 'standard',
+  bulletStyle: 'disc',
   density: 'balanced',
   sectionOrder: [
     'summary',

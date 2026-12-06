@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import JSZip from 'jszip';
 import {
   FileCode2,
@@ -37,6 +37,11 @@ import {
   Layers,
   Target,
   PenLine,
+  ExternalLink,
+  Bookmark,
+  FileJson,
+  Maximize2,
+  BookOpen,
 } from 'lucide-react';
 import {
   BuiltinSectionKey,
@@ -49,9 +54,23 @@ import {
   UniversalImportResult,
 } from '@/types/cv';
 import { SAMPLE_ARJUN_CV, BLANK_STUDENT_CV, DEFAULT_CUSTOM_FORMAT } from '@/lib/sampleData';
-import { ensureAllSectionsOrdered, generateLatexCode, getSectionHeading } from '@/lib/latexGenerator';
-import { runAtsAudit } from '@/lib/atsAuditor';
+import {
+  ensureAllSectionsOrdered,
+  generateLatexCode,
+  getSectionHeading,
+  isSectionHidden,
+  resolveFormatConfig,
+} from '@/lib/latexGenerator';
+import { autoFixAtsFromExistingData, runAtsAudit } from '@/lib/atsAuditor';
 import { mergeProjectLists, smartMergeExtractedIntoCv, upgradeCvToAtsStandard } from '@/lib/cvUpgrader';
+import {
+  STUDENT_ROLE_PRESETS,
+  CS_COURSEWORK_CHIPS,
+  applyStudentRolePreset,
+  analyzeJdMatch,
+  evaluateStudentBullet,
+  computeOnePageFitPatch,
+} from '@/lib/studentTools';
 import CVPreviewSheet, { PreviewFocusSection } from '@/components/CVPreviewSheet';
 
 type MainStep = 'setup' | 'edit' | 'export';
@@ -89,7 +108,21 @@ export default function LeafCVStudio() {
     isCanva?: boolean;
     error?: string;
   }>({ loading: false, message: '' });
-  const [importedFiles, setImportedFiles] = useState<Array<{ name: string; summary: string }>>([]);
+  const [importedFiles, setImportedFiles] = useState<
+    Array<{
+      id: string;
+      name: string;
+      summary: string;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      extracted: any;
+      logoDataUrl?: string;
+      detectedFormat?: CustomFormatConfig;
+    }>
+  >([]);
+  const [replacingFileId, setReplacingFileId] = useState<string | null>(null);
+  const replaceCvInputRef = useRef<HTMLInputElement | null>(null);
+  const cloneFormatInputRef = useRef<HTMLInputElement | null>(null);
+  const [clonedFormatSourceName, setClonedFormatSourceName] = useState<string>('');
   const [reposAddedSuccess, setReposAddedSuccess] = useState<string>('');
 
   // AI Polisher State
@@ -123,7 +156,23 @@ export default function LeafCVStudio() {
   const [newSectionTitle, setNewSectionTitle] = useState('');
   const [newSectionPlacement, setNewSectionPlacement] = useState<'main' | 'sidebar'>('main');
 
-  const rawCustomFmt: CustomFormatConfig = cv.customFormat || DEFAULT_CUSTOM_FORMAT;
+  // --- Student Power Features State (Page Meter, Multi-Version Slots, JD Matcher) ---
+  const [sheetHeightPx, setSheetHeightPx] = useState<number>(1122);
+  const [savedVersions, setSavedVersions] = useState<
+    Array<{ id: string; name: string; updatedAt: string; data: CVData }>
+  >([]);
+  const [showVersionsMenu, setShowVersionsMenu] = useState(false);
+  const [newVersionName, setNewVersionName] = useState('');
+  const jsonRestoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [jdText, setJdText] = useState('');
+  const [showCourseworkPickerForEduId, setShowCourseworkPickerForEduId] = useState<string | null>(null);
+  const [quickAtsInputs, setQuickAtsInputs] = useState<Record<string, string>>({});
+  const [lastAtsFixSummary, setLastAtsFixSummary] = useState<string[]>([]);
+  const [preAutoFixSnapshot, setPreAutoFixSnapshot] = useState<CVData | null>(null);
+  const [showStep3PreviewModal, setShowStep3PreviewModal] = useState(false);
+
+  const activeResolvedFmt = resolveFormatConfig(cv);
+  const rawCustomFmt: CustomFormatConfig = activeResolvedFmt;
   const effectiveSectionOrder = ensureAllSectionsOrdered(rawCustomFmt.sectionOrder, cv.customSections);
   const customFmt: CustomFormatConfig = { ...rawCustomFmt, sectionOrder: effectiveSectionOrder };
 
@@ -132,18 +181,22 @@ export default function LeafCVStudio() {
       const found = (cv.customSections || []).find((cs) => cs.id === key);
       return found?.heading || 'Custom Section';
     }
-    if (key === 'competencies') return getSectionHeading(cv, 'competencies', 'Core Competencies');
-    if (key === 'currentFocus') return getSectionHeading(cv, 'currentFocus', 'Current Focus');
+    if (key === 'competencies') return getSectionHeading(cv, 'competencies', 'Core Competencies').trim() || 'Core Competencies';
+    if (key === 'currentFocus') return getSectionHeading(cv, 'currentFocus', 'Current Focus').trim() || 'Current Focus';
     return key;
   };
 
   const updateCustomFmt = (patch: Partial<CustomFormatConfig>) => {
     setHasExplicitCustomFormat(true);
-    setCv((prev) => ({
-      ...prev,
-      template: 'custom-studio',
-      customFormat: { ...(prev.customFormat || DEFAULT_CUSTOM_FORMAT), ...patch },
-    }));
+    setCv((prev) => {
+      // Seed from the currently active template's resolved config so tweaking a line, font, or spacing NEVER jumps or resets your chosen template!
+      const activeBase = resolveFormatConfig(prev);
+      return {
+        ...prev,
+        template: 'custom-studio',
+        customFormat: { ...activeBase, ...(prev.customFormat || {}), ...activeBase, ...patch },
+      };
+    });
   };
 
   const moveSectionOrder = (key: SectionKey, dir: -1 | 1) => {
@@ -154,6 +207,16 @@ export default function LeafCVStudio() {
     if (swapIdx < 0 || swapIdx >= order.length) return;
     [order[idx], order[swapIdx]] = [order[swapIdx], order[idx]];
     updateCustomFmt({ sectionOrder: order });
+  };
+
+  const toggleBuiltinSectionHidden = (key: BuiltinSectionKey, forceHide?: boolean) => {
+    setCv((prev) => {
+      const set = new Set<BuiltinSectionKey>(prev.hiddenSections || []);
+      const nextHide = typeof forceHide === 'boolean' ? forceHide : !set.has(key);
+      if (nextHide) set.add(key);
+      else set.delete(key);
+      return { ...prev, hiddenSections: Array.from(set) };
+    });
   };
 
   const handleAddCustomSection = (presetName?: string) => {
@@ -259,6 +322,109 @@ export default function LeafCVStudio() {
     });
   };
 
+  // Recompute CV cleanly from a remaining list of uploaded CV files (while preserving connected GitHub/LinkedIn/profile links!)
+  const rebuildCvFromUploadedFileList = (
+    nextFiles: Array<{
+      id: string;
+      name: string;
+      summary: string;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      extracted: any;
+      logoDataUrl?: string;
+      detectedFormat?: CustomFormatConfig;
+    }>
+  ) => {
+    const hadImportedLinks = importedSources.length > 0;
+    setHasUserUploadedCv(nextFiles.length > 0);
+    setCv((prev) => {
+      const cleanBase: CVData = {
+        ...BLANK_STUDENT_CV,
+        template: prev.template,
+        customFormat: prev.customFormat,
+        customSections: prev.customSections,
+        sectionTitles: prev.sectionTitles,
+        basics: {
+          ...BLANK_STUDENT_CV.basics,
+          fullName:
+            hadImportedLinks && prev.basics.fullName !== 'YOUR FULL NAME'
+              ? prev.basics.fullName
+              : BLANK_STUDENT_CV.basics.fullName,
+          githubUrl:
+            hadImportedLinks && !prev.basics.githubUrl.includes('yourusername') ? prev.basics.githubUrl : '',
+          linkedinUrl:
+            hadImportedLinks && !prev.basics.linkedinUrl.includes('yourprofile') ? prev.basics.linkedinUrl : '',
+          leetcodeUrl: hadImportedLinks ? prev.basics.leetcodeUrl : '',
+          portfolioUrl: hadImportedLinks ? prev.basics.portfolioUrl : '',
+          extraLinks: hadImportedLinks ? prev.basics.extraLinks || [] : [],
+        },
+        education: nextFiles.length === 0 ? BLANK_STUDENT_CV.education : [],
+        projects:
+          nextFiles.length === 0
+            ? [
+                ...prev.projects.filter((p) => p.id.startsWith('gh-')),
+                ...(prev.projects.some((p) => p.id.startsWith('gh-')) ? [] : BLANK_STUDENT_CV.projects),
+              ]
+            : prev.projects.filter((p) => p.id.startsWith('gh-')),
+        skills: nextFiles.length === 0 ? BLANK_STUDENT_CV.skills : [],
+        achievements:
+          nextFiles.length === 0
+            ? [
+                ...prev.achievements.filter((a) => a.id.startsWith('ach-imp-')),
+                ...(prev.achievements.some((a) => a.id.startsWith('ach-imp-')) ? [] : BLANK_STUDENT_CV.achievements),
+              ]
+            : prev.achievements.filter((a) => a.id.startsWith('ach-imp-')),
+      };
+
+      if (nextFiles.length === 0) return cleanBase;
+      let acc = cleanBase;
+      for (const item of nextFiles) {
+        const fmtToUse =
+          prev.template === 'custom-studio' && !hasExplicitCustomFormat && item.detectedFormat
+            ? item.detectedFormat
+            : undefined;
+        acc = smartMergeExtractedIntoCv(acc, item.extracted || {}, item.logoDataUrl, fmtToUse);
+      }
+      return acc;
+    });
+  };
+
+  const handleRemoveImportedCvFile = (fileId: string) => {
+    const removed = importedFiles.find((f) => f.id === fileId);
+    const remaining = importedFiles.filter((f) => f.id !== fileId);
+    setImportedFiles(remaining);
+    rebuildCvFromUploadedFileList(remaining);
+    if (remaining.length === 0) {
+      setPdfStatus({ loading: false, message: '' });
+      showToast(`Removed "${removed?.name || 'CV'}" — ready to upload the right CV!`);
+    } else {
+      setPdfStatus({
+        loading: false,
+        message: `Removed "${removed?.name || 'CV'}". Active CVs (${remaining.length}): ${remaining
+          .map((r) => r.name)
+          .join(', ')}.`,
+      });
+      showToast(`Removed "${removed?.name || 'CV'}" and updated merged CV!`);
+    }
+  };
+
+  const handleTriggerReplaceCvFile = (fileId: string) => {
+    setReplacingFileId(fileId);
+    replaceCvInputRef.current?.click();
+  };
+
+  const handleResetClonedFormat = () => {
+    setClonedFormatSourceName('');
+    setClonedPdfPayload(null);
+    setCloneStatus('');
+    setCloneTexInput('');
+    setHasExplicitCustomFormat(false);
+    setCv((prev) => ({
+      ...prev,
+      customFormat: { ...DEFAULT_CUSTOM_FORMAT },
+    }));
+    showToast('Removed cloned reference format and reset Custom Format Studio to default!');
+  };
+
   const handleCloneFromPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const inputEl = e.target;
     const files = Array.from(inputEl.files || []);
@@ -278,6 +444,7 @@ export default function LeafCVStudio() {
       const data = await res.json();
       if (res.ok && data.detectedFormat) {
         setHasExplicitCustomFormat(true);
+        setClonedFormatSourceName(files.map((f) => f.name).join(', '));
         // Option A ("Upload Reference Format PDF / Image") ALWAYS clones ONLY the visual format/style first,
         // so uploading a third-party template (e.g. Alex Morgan) NEVER overwrites your name or CV data!
         setCv((prev) => ({
@@ -318,6 +485,7 @@ export default function LeafCVStudio() {
       const data = await res.json();
       if (res.ok && data.detectedFormat) {
         setHasExplicitCustomFormat(true);
+        setClonedFormatSourceName('Pasted Overleaf .tex');
         setCv((prev) => ({
           ...prev,
           template: 'custom-studio',
@@ -384,6 +552,11 @@ export default function LeafCVStudio() {
       }
       const savedProv = localStorage.getItem('leafcv_ai_provider');
       if (savedProv === 'groq' || savedProv === 'gemini') setAiProvider(savedProv);
+      const rawVersions = localStorage.getItem('leafcv_saved_versions_v1');
+      if (rawVersions) {
+        const parsedVers = JSON.parse(rawVersions);
+        if (Array.isArray(parsedVers)) setSavedVersions(parsedVers);
+      }
     } catch {
       // ignore
     }
@@ -402,24 +575,295 @@ export default function LeafCVStudio() {
   useEffect(() => {
     try {
       localStorage.setItem('leafcv_state_v2', JSON.stringify(cv));
+      const cleanTitle = getCleanResumeBaseName();
+      document.title = cleanTitle;
+      let titleEl = document.querySelector('head > title');
+      if (!titleEl) {
+        titleEl = document.createElement('title');
+        document.head.appendChild(titleEl);
+      }
+      titleEl.textContent = cleanTitle;
     } catch {
       // ignore
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cv]);
+
+  // Live A4 1-Page Height Observer (Standard A4 at 96dpi = 1122px; >1140px spills onto Page 2!)
+  useEffect(() => {
+    const measureSheet = () => {
+      const el = document.getElementById('cv-print-sheet');
+      if (el) {
+        const prevMinH = el.style.minHeight;
+        el.style.minHeight = '0px';
+        const contentH = el.scrollHeight || el.offsetHeight;
+        el.style.minHeight = prevMinH;
+        if (contentH > 0) {
+          setSheetHeightPx(contentH);
+        }
+      }
+    };
+    measureSheet();
+    const timer = setTimeout(measureSheet, 150);
+    const el = document.getElementById('cv-print-sheet');
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => measureSheet());
+      ro.observe(el);
+    }
+    return () => {
+      clearTimeout(timer);
+      ro?.disconnect();
+    };
+  }, [cv, step]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(''), 3200);
   };
 
+  const templateSupportsLogo =
+    cv.template === 'campus-emblem' ||
+    cv.template === 'iit-placement' ||
+    (cv.template === 'custom-studio' && customFmt.headerAlign === 'split-logo');
   const hasLogo = Boolean(
-    cv.basics.logoDataUrl &&
+    templateSupportsLogo &&
+      cv.basics.logoDataUrl &&
       (cv.basics.showLogo ||
         cv.template === 'iit-placement' ||
         (cv.template === 'custom-studio' && customFmt.headerAlign === 'split-logo'))
   );
   const latexCode = useMemo(() => generateLatexCode(cv, hasLogo), [cv, hasLogo]);
-  const audit = useMemo(() => runAtsAudit(cv), [cv]);
+  const overleafDirectTex = useMemo(() => generateLatexCode(cv, false), [cv]);
+  const audit = useMemo(() => runAtsAudit(cv, sheetHeightPx), [cv, sheetHeightPx]);
+  const jdReport = useMemo(() => analyzeJdMatch(cv, jdText), [cv, jdText]);
+  const isOverflowingOnePage = sheetHeightPx > 1100;
+  const approxExtraLines = Math.max(1, Math.round((sheetHeightPx - 1100) / 17));
+
+  // --- Multi-Version Slots & JSON Backup/Restore ---
+  const persistVersions = (nextList: Array<{ id: string; name: string; updatedAt: string; data: CVData }>) => {
+    setSavedVersions(nextList);
+    try {
+      localStorage.setItem('leafcv_saved_versions_v1', JSON.stringify(nextList));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveVersionSlot = (customLabel?: string) => {
+    const label =
+      (customLabel ?? newVersionName).trim() ||
+      `${cv.basics.fullName || 'My CV'} (${new Date().toLocaleDateString()})`;
+    const entry = {
+      id: `ver-${Date.now()}`,
+      name: label,
+      updatedAt: new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+      data: JSON.parse(JSON.stringify(cv)) as CVData,
+    };
+    persistVersions([entry, ...savedVersions].slice(0, 12));
+    setNewVersionName('');
+    showToast(`Saved CV snapshot: "${label}"`);
+  };
+
+  // Clean placement-ready base filename (never leaks 'YOUR_FULL_NAME'!)
+  const getCleanResumeBaseName = (): string => {
+    const rawName = (cv.basics.fullName || '').trim();
+    const isRealName =
+      Boolean(rawName) &&
+      !/^your[\s_]*full[\s_]*name$/i.test(rawName) &&
+      !/^full[\s_]*name$/i.test(rawName) &&
+      rawName.length >= 2;
+    const rollItem = (cv.basics.extraDetails || []).find(
+      (d) => /roll|reg|usn|id/i.test(d.label || '') && (d.value || '').trim()
+    );
+    const cleanSlug = isRealName
+      ? rawName
+          .replace(/[^a-zA-Z0-9\s-]/g, '')
+          .trim()
+          .replace(/\s+/g, '_')
+      : 'Student';
+    const rollPrefix = rollItem
+      ? `${rollItem.value
+          .replace(/[^a-zA-Z0-9-]/g, '')
+          .trim()}_`
+      : '';
+    return `${rollPrefix}${cleanSlug}_Resume`;
+  };
+
+  const handleExportJsonBackup = () => {
+    const blob = new Blob([JSON.stringify(cv, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${getCleanResumeBaseName()}.leafcv.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported .leafcv.json backup file!');
+  };
+
+  const handleRestoreJsonBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as CVData;
+        if (parsed && parsed.basics && Array.isArray(parsed.projects)) {
+          setCv(parsed);
+          setShowVersionsMenu(false);
+          showToast(`Restored CV from ${file.name}!`);
+        } else {
+          showToast('Invalid .leafcv.json backup file.');
+        }
+      } catch {
+        showToast('Could not parse .json backup file.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // --- 1-Click Launch Directly in Overleaf Cloud (Includes College Logo via ZIP Data URI when safe!) ---
+  const handleLaunchDirectlyInOverleaf = async () => {
+    const cleanBase = getCleanResumeBaseName();
+    let useZipDataUri = false;
+    let zipBase64 = '';
+
+    if (hasLogo && cv.basics.logoDataUrl) {
+      try {
+        const res = await fetch(cv.basics.logoDataUrl);
+        const blob = await res.blob();
+        // Keep base64 ZIP well under Overleaf's POST payload comfort threshold (~300 KB)
+        if (blob.size > 0 && blob.size <= 220 * 1024) {
+          const zip = new JSZip();
+          zip.file('main.tex', latexCode);
+          zip.file('college_logo.png', blob);
+          zipBase64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+          useZipDataUri = Boolean(zipBase64);
+        }
+      } catch {
+        useZipDataUri = false;
+      }
+    }
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = 'https://www.overleaf.com/docs';
+    form.target = '_blank';
+
+    if (useZipDataUri) {
+      const uriInput = document.createElement('input');
+      uriInput.type = 'hidden';
+      uriInput.name = 'snip_uri';
+      uriInput.value = `data:application/zip;base64,${zipBase64}`;
+      form.appendChild(uriInput);
+
+      const mainDocInput = document.createElement('input');
+      mainDocInput.type = 'hidden';
+      mainDocInput.name = 'main_document';
+      mainDocInput.value = 'main.tex';
+      form.appendChild(mainDocInput);
+    } else {
+      const snipInput = document.createElement('input');
+      snipInput.type = 'hidden';
+      snipInput.name = 'encoded_snip';
+      snipInput.value = encodeURIComponent(overleafDirectTex);
+      form.appendChild(snipInput);
+    }
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'hidden';
+    nameInput.name = 'snip_name';
+    nameInput.value = useZipDataUri ? `${cleanBase}.zip` : `${cleanBase}.tex`;
+    form.appendChild(nameInput);
+
+    const engineInput = document.createElement('input');
+    engineInput.type = 'hidden';
+    engineInput.name = 'engine';
+    engineInput.value = 'pdflatex';
+    form.appendChild(engineInput);
+
+    document.body.appendChild(form);
+    form.submit();
+    document.body.removeChild(form);
+    showToast(
+      useZipDataUri
+        ? 'Opening full LaTeX + College Logo project directly in Overleaf!'
+        : 'Opening your LaTeX CV directly in Overleaf!'
+    );
+  };
+
+  const handleAutoFitOnePage = () => {
+    updateCustomFmt(computeOnePageFitPatch());
+    showToast('Auto-fitted margins, font scale & line spacing for a crisp 1-Page CV!');
+  };
+
+  const handleAddKeywordToSkills = (kwLabel: string, categoryHint: string) => {
+    setCv((prev) => {
+      const existingSkills = [...prev.skills];
+      if (existingSkills.length === 0) {
+        return {
+          ...prev,
+          skills: [{ id: `sk-${Date.now()}`, category: categoryHint, items: kwLabel }],
+        };
+      }
+      // Match category if possible, otherwise append to last group
+      const targetIdx = existingSkills.findIndex((g) => {
+        const c = g.category.toLowerCase();
+        if (categoryHint === 'Languages' && /lang/i.test(c)) return true;
+        if (categoryHint === 'Frameworks & Web' && /framework|web|backend|frontend|lib/i.test(c)) return true;
+        if (categoryHint === 'AI / Data' && /ai|ml|data|model/i.test(c)) return true;
+        if (categoryHint === 'Cloud, DevOps & Tools' && /tool|cloud|db|database|devops|platform/i.test(c)) return true;
+        return false;
+      });
+      const idx = targetIdx >= 0 ? targetIdx : existingSkills.length - 1;
+      const currentItems = existingSkills[idx].items.trim();
+      const updatedItems = currentItems ? `${currentItems}, ${kwLabel}` : kwLabel;
+      existingSkills[idx] = { ...existingSkills[idx], items: updatedItems };
+      return { ...prev, skills: existingSkills };
+    });
+    showToast(`Added "${kwLabel}" to Technical Skills!`);
+  };
+
+  // --- 1-Click Combined ATS Auto-Fixer (Auto-fixes everything possible from existing CV data!) ---
+  const handleRunSmartAtsAutoFix = () => {
+    const snapshotBeforeFix = JSON.parse(JSON.stringify(cv)) as CVData;
+    const stepA = upgradeCvToAtsStandard(cv);
+    const stepB = autoFixAtsFromExistingData(stepA.upgradedCv);
+    let finalCv = stepB.fixedCv;
+    const combinedNotes = [...stepA.changesMade, ...stepB.fixesApplied];
+    if (sheetHeightPx > 1100 && finalCv.experience.length <= 1) {
+      const activeBase = resolveFormatConfig(finalCv);
+      finalCv = {
+        ...finalCv,
+        template: 'custom-studio',
+        customFormat: { ...activeBase, ...computeOnePageFitPatch() },
+      };
+      combinedNotes.push('Auto-fitted margins, font scale & line spacing to snap onto 1 A4 page');
+    }
+    const dedupedNotes = Array.from(new Set(combinedNotes));
+    if (dedupedNotes.length > 0) {
+      setPreAutoFixSnapshot(snapshotBeforeFix);
+    }
+    setCv(finalCv);
+    setLastAtsFixSummary(dedupedNotes);
+    const nextAudit = runAtsAudit(finalCv, sheetHeightPx > 1100 && finalCv.experience.length <= 1 ? 1050 : sheetHeightPx);
+    if (dedupedNotes.length > 0) {
+      showToast(`ATS Auto-Fixed (${dedupedNotes.length} improvements) → Score now ${nextAudit.score}/100!`);
+    } else if (nextAudit.score >= 95) {
+      showToast(`Your CV is already at ${nextAudit.score}/100 ATS standard!`);
+    } else {
+      showToast('Auto-formatted all text! Fill the remaining missing name/link prompts below to hit 100/100.');
+    }
+  };
+
+  const handleUndoSmartAtsAutoFix = () => {
+    if (!preAutoFixSnapshot) return;
+    setCv(preAutoFixSnapshot);
+    setPreAutoFixSnapshot(null);
+    setLastAtsFixSummary([]);
+    showToast('Reverted Auto-Fix changes back to your previous CV state!');
+  };
 
   // --- Export Actions ---
   const handleCopyLatex = async () => {
@@ -434,10 +878,10 @@ export default function LeafCVStudio() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'main.tex';
+    a.download = `${getCleanResumeBaseName()}.tex`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('Downloaded main.tex!');
+    showToast(`Downloaded ${getCleanResumeBaseName()}.tex!`);
   };
 
   const handleDownloadOverleafZip = async () => {
@@ -461,16 +905,24 @@ export default function LeafCVStudio() {
     const url = URL.createObjectURL(content);
     const a = document.createElement('a');
     a.href = url;
-    const safeName = (cv.basics.fullName || 'Resume').trim().replace(/\s+/g, '_');
-    a.download = `${safeName}_Overleaf_CV.zip`;
+    a.download = `${getCleanResumeBaseName()}_Overleaf.zip`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('Downloaded Overleaf Project .ZIP!');
+    showToast(`Downloaded ${getCleanResumeBaseName()}_Overleaf.zip!`);
   };
 
   const handlePrintPdf = () => {
     setShowLatexModal(false);
-    setTimeout(() => window.print(), 120);
+    setShowStep3PreviewModal(false);
+    const smartPdfTitle = getCleanResumeBaseName();
+    document.title = smartPdfTitle;
+    const titleEl = document.querySelector('head > title');
+    if (titleEl) titleEl.textContent = smartPdfTitle;
+    setTimeout(() => {
+      document.title = smartPdfTitle;
+      if (titleEl) titleEl.textContent = smartPdfTitle;
+      window.print();
+    }, 120);
   };
 
   // --- Universal Profile Link Importer ---
@@ -655,15 +1107,21 @@ export default function LeafCVStudio() {
     showToast(`Added ${newProjects.length} GitHub project(s) — stay in Step 1 to add more links/CVs or click Continue!`);
   };
 
-  // --- Lenient PDF + Image OCR Upload Parser ---
-  const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // --- Lenient PDF + Image OCR Upload Parser (Supports Adding, Replacing a Wrong Attachment, or Merging) ---
+  const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>, replaceTargetId?: string | null) => {
     const inputEl = e.target;
     const files = Array.from(inputEl.files || []);
-    if (files.length === 0) return;
+    if (files.length === 0) {
+      if (replaceTargetId) setReplacingFileId(null);
+      return;
+    }
+    const isReplacing = Boolean(replaceTargetId);
     const isImg = files[0].type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(files[0].name);
     setPdfStatus({
       loading: true,
-      message: isImg
+      message: isReplacing
+        ? `Replacing CV attachment with ${files.map((f) => f.name).join(', ')} & updating extracted sections...`
+        : isImg
         ? `Running spatial OCR on ${files.length} CV image${files.length > 1 ? 's' : ''} & reconstructing sections...`
         : 'Reconstructing visual reading order & extracting all CV sections...',
     });
@@ -679,15 +1137,6 @@ export default function LeafCVStudio() {
       }
 
       const ext = data.extracted || {};
-      applyExtractedPdfDataToCv(
-        ext,
-        data.extractedLogoDataUrl,
-        // Only apply the uploaded PDF's visual format if the user has NOT already cloned/customized a reference format!
-        cv.template === 'custom-studio' && !hasExplicitCustomFormat && data.detectedFormat
-          ? data.detectedFormat
-          : undefined
-      );
-
       const counts: string[] = [];
       if (ext.summary) counts.push('summary');
       if (ext.education?.length) counts.push(`${ext.education.length} education`);
@@ -700,52 +1149,87 @@ export default function LeafCVStudio() {
       if (data.extractedLogoDataUrl) counts.push('college logo');
 
       const labelNames = files.map((f) => f.name).join(', ');
-      setImportedFiles((prev) => {
-        const next = [...prev];
-        for (const f of files) {
-          if (!next.some((item) => item.name === f.name)) {
-            next.push({
-              name: f.name,
-              summary: counts.slice(0, 4).join(', ') || 'contact details',
-            });
-          }
-        }
-        return next;
-      });
+      const newEntry = {
+        id: `cvfile-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: labelNames,
+        summary: counts.slice(0, 4).join(', ') || 'contact details',
+        extracted: ext,
+        logoDataUrl: data.extractedLogoDataUrl as string | undefined,
+        detectedFormat: data.detectedFormat as CustomFormatConfig | undefined,
+      };
 
-      const wasSequentialMerge = (hasUserUploadedCv || importedSources.length > 0) && files.length === 1;
-      setPdfStatus({
-        loading: false,
-        isCanva: false,
-        message:
-          files.length > 1
-            ? `Smart-Merged & Deduplicated ${files.length} CVs (${labelNames}) into ONE unified Overleaf ATS CV: ${
-                counts.length ? counts.join(', ') : 'contact details'
-              }! Upload another CV or add profile links on the left before continuing.`
-            : wasSequentialMerge
-            ? `Merged & Deduplicated ${labelNames} with your current CV & links (${
-                counts.length ? counts.join(', ') : 'contact details'
-              }) — you can keep adding more CVs/links or click Continue below!`
-            : data.isImageOcr
-            ? `Extracted & Auto-Upgraded CV from image (${labelNames}) via Spatial OCR (${
-                counts.length ? counts.join(', ') : 'contact details'
-              })! Add more CVs or profile links, then click Continue.`
-            : data.isCanva
-            ? `Imported & Auto-Upgraded ${labelNames} (${
-                counts.length ? counts.join(', ') : 'contact details'
-              }) to 100% Overleaf ATS quality! Add more CVs or profile links, then click Continue.`
-            : `Imported & Standardized ${labelNames} (${
-                counts.length ? counts.join(', ') : 'contact details'
-              })! You can upload another CV or add profile links on the left before continuing.`,
-      });
-      showToast(
-        files.length > 1 || wasSequentialMerge
-          ? `Merged & deduplicated ${labelNames} cleanly!`
-          : 'Imported & upgraded CV to Overleaf ATS standard!'
-      );
+      if (isReplacing && replaceTargetId) {
+        const oldEntry = importedFiles.find((f) => f.id === replaceTargetId);
+        const updatedList =
+          replaceTargetId === '__ALL__'
+            ? [newEntry]
+            : importedFiles.map((f) => (f.id === replaceTargetId ? newEntry : f));
+        setImportedFiles(updatedList);
+        rebuildCvFromUploadedFileList(updatedList);
+        setPdfStatus({
+          loading: false,
+          isCanva: false,
+          message:
+            replaceTargetId === '__ALL__'
+              ? `Replaced all previous CV attachments with ${labelNames} (${
+                  counts.length ? counts.join(', ') : 'contact details'
+                })!`
+              : `Replaced "${oldEntry?.name || 'previous CV'}" with ${labelNames} (${
+                  counts.length ? counts.join(', ') : 'contact details'
+                })!`,
+        });
+        showToast(
+          replaceTargetId === '__ALL__'
+            ? `Replaced with ${labelNames}!`
+            : `Replaced "${oldEntry?.name || 'CV'}" with ${labelNames}!`
+        );
+      } else {
+        applyExtractedPdfDataToCv(
+          ext,
+          data.extractedLogoDataUrl,
+          // Only apply the uploaded PDF's visual format if the user has NOT already cloned/customized a reference format!
+          cv.template === 'custom-studio' && !hasExplicitCustomFormat && data.detectedFormat
+            ? data.detectedFormat
+            : undefined
+        );
+
+        setImportedFiles((prev) => [...prev, newEntry]);
+
+        const wasSequentialMerge = (hasUserUploadedCv || importedSources.length > 0) && files.length === 1;
+        setPdfStatus({
+          loading: false,
+          isCanva: false,
+          message:
+            files.length > 1
+              ? `Smart-Merged & Deduplicated ${files.length} CVs (${labelNames}) into ONE unified Overleaf ATS CV: ${
+                  counts.length ? counts.join(', ') : 'contact details'
+                }! Upload another CV or add profile links on the left before continuing.`
+              : wasSequentialMerge
+              ? `Merged & Deduplicated ${labelNames} with your current CV & links (${
+                  counts.length ? counts.join(', ') : 'contact details'
+                }) — you can keep adding more CVs/links or click Continue below!`
+              : data.isImageOcr
+              ? `Extracted & Auto-Upgraded CV from image (${labelNames}) via Spatial OCR (${
+                  counts.length ? counts.join(', ') : 'contact details'
+                })! Add more CVs or profile links, then click Continue.`
+              : data.isCanva
+              ? `Imported & Auto-Upgraded ${labelNames} (${
+                  counts.length ? counts.join(', ') : 'contact details'
+                }) to 100% Overleaf ATS quality! Add more CVs or profile links, then click Continue.`
+              : `Imported & Standardized ${labelNames} (${
+                  counts.length ? counts.join(', ') : 'contact details'
+                })! You can upload another CV or add profile links on the left before continuing.`,
+        });
+        showToast(
+          files.length > 1 || wasSequentialMerge
+            ? `Merged & deduplicated ${labelNames} cleanly!`
+            : 'Imported & upgraded CV to Overleaf ATS standard!'
+        );
+      }
     } catch {
       setPdfStatus({ loading: false, message: '', error: 'Could not parse uploaded CV file or image.' });
     } finally {
+      setReplacingFileId(null);
       inputEl.value = '';
     }
   };
@@ -816,31 +1300,31 @@ export default function LeafCVStudio() {
     { id: 'basics', label: 'Header & Bio', icon: <User className="w-4 h-4" /> },
     {
       id: 'education',
-      label: getSectionHeading(cv, 'education', 'Education'),
+      label: getSectionHeading(cv, 'education', 'Education').trim() || 'Education',
       icon: <GraduationCap className="w-4 h-4" />,
       count: cv.education.length,
     },
     {
       id: 'experience',
-      label: getSectionHeading(cv, 'experience', 'Experience'),
+      label: getSectionHeading(cv, 'experience', 'Experience').trim() || 'Experience',
       icon: <Briefcase className="w-4 h-4" />,
       count: cv.experience.length,
     },
     {
       id: 'projects',
-      label: getSectionHeading(cv, 'projects', 'Projects'),
+      label: getSectionHeading(cv, 'projects', 'Projects').trim() || 'Projects',
       icon: <FolderGit2 className="w-4 h-4" />,
       count: cv.projects.length,
     },
     {
       id: 'skills',
-      label: getSectionHeading(cv, 'skills', 'Skills'),
+      label: getSectionHeading(cv, 'skills', 'Skills').trim() || 'Skills',
       icon: <Wrench className="w-4 h-4" />,
       count: cv.skills.length,
     },
     {
       id: 'achievements',
-      label: getSectionHeading(cv, 'achievements', 'Achievements'),
+      label: getSectionHeading(cv, 'achievements', 'Achievements').trim() || 'Achievements',
       icon: <Award className="w-4 h-4" />,
       count: cv.achievements.length,
     },
@@ -911,7 +1395,7 @@ export default function LeafCVStudio() {
             ATS Check & Export
             <span
               className={`ml-1 px-2 py-0.5 text-xs rounded-full font-semibold ${
-                audit.score >= 85 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                audit.score >= 90 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
               }`}
             >
               {audit.score}/100
@@ -919,21 +1403,164 @@ export default function LeafCVStudio() {
           </button>
         </nav>
 
-        {/* Right Primary Actions */}
-        <div className="flex items-center gap-2.5">
+        {/* Right Primary Actions: Multi-CV Versions + Backup + Direct Overleaf Launch + ZIP */}
+        <div className="flex flex-wrap items-center gap-2 relative">
+          <button
+            type="button"
+            onClick={() => setShowVersionsMenu((v) => !v)}
+            className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition"
+            title="Save & switch between multiple CV versions (Campus, SWE, AI/ML) or backup as JSON"
+          >
+            <Bookmark className="w-4 h-4 text-indigo-600" />
+            <span>My CVs</span>
+            {savedVersions.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold">
+                {savedVersions.length}
+              </span>
+            )}
+          </button>
+
+          {showVersionsMenu && (
+            <div className="absolute right-0 top-12 z-50 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 space-y-3.5 text-left">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Saved CV Versions & Backup</h4>
+                  <p className="text-[11px] text-slate-500">Keep separate CVs for Campus TPO, SWE & AI/ML roles</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowVersionsMenu(false)}
+                  className="text-xs font-bold text-slate-400 hover:text-slate-700 px-1.5"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Save Current CV Slot */}
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={newVersionName}
+                  onChange={(e) => setNewVersionName(e.target.value)}
+                  placeholder="e.g. Campus TPO CV / AI Intern CV"
+                  className="flex-1 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs focus:outline-none focus:border-emerald-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveVersionSlot()}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shrink-0"
+                >
+                  + Save Slot
+                </button>
+              </div>
+
+              {/* Quick 1-Click Role Slot Presets */}
+              <div className="flex flex-wrap gap-1.5">
+                {['Campus TPO CV', 'Off-Campus SWE', 'AI / ML Intern'].map((slotTag) => (
+                  <button
+                    key={slotTag}
+                    type="button"
+                    onClick={() => handleSaveVersionSlot(slotTag)}
+                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-[11px] font-medium text-slate-600 transition"
+                  >
+                    Save as &ldquo;{slotTag}&rdquo;
+                  </button>
+                ))}
+              </div>
+
+              {/* Saved Slots List */}
+              {savedVersions.length > 0 ? (
+                <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                  {savedVersions.map((ver) => (
+                    <div
+                      key={ver.id}
+                      className="flex items-center justify-between gap-2 p-2 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-800 truncate">{ver.name}</div>
+                        <div className="text-[10px] text-slate-500">{ver.updatedAt}</div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCv(ver.data);
+                            setShowVersionsMenu(false);
+                            showToast(`Loaded "${ver.name}"!`);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                        >
+                          Load
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => persistVersions(savedVersions.filter((v) => v.id !== ver.id))}
+                          className="p-1 text-slate-400 hover:text-rose-600"
+                          title="Delete saved slot"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400 italic py-1">
+                  No saved slots yet — save your current CV before tailoring it for a specific company!
+                </p>
+              )}
+
+              {/* Portable JSON Backup / Restore for Lab Computers */}
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportJsonBackup}
+                  className="flex-1 py-1.5 px-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-[11px] font-semibold text-slate-700 flex items-center justify-center gap-1.5"
+                >
+                  <FileJson className="w-3.5 h-3.5 text-emerald-600" />
+                  Export .JSON Backup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jsonRestoreInputRef.current?.click()}
+                  className="flex-1 py-1.5 px-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-[11px] font-semibold text-slate-700 flex items-center justify-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5 text-indigo-600" />
+                  Restore .JSON
+                </button>
+                <input
+                  ref={jsonRestoreInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleRestoreJsonBackup}
+                  className="hidden"
+                />
+              </div>
+            </div>
+          )}
+
           <button
             onClick={() => setShowLatexModal(true)}
-            className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium flex items-center gap-2 transition"
+            className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition"
           >
             <FileCode2 className="w-4 h-4 text-emerald-600" />
-            View LaTeX Code
+            <span className="hidden xl:inline">View</span> LaTeX
           </button>
+
+          <button
+            onClick={handleLaunchDirectlyInOverleaf}
+            className="px-3.5 py-2 rounded-xl border border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition"
+            title="Open this CV directly inside Overleaf in 1 click (no manual ZIP upload needed)"
+          >
+            <ExternalLink className="w-4 h-4 text-emerald-700" />
+            Open in Overleaf
+          </button>
+
           <button
             onClick={handleDownloadOverleafZip}
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm transition"
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 shadow-sm transition"
           >
             <Download className="w-4 h-4" />
-            Download Overleaf .ZIP
+            Overleaf .ZIP
           </button>
         </div>
       </header>
@@ -964,6 +1591,54 @@ export default function LeafCVStudio() {
             </p>
           </div>
 
+          {/* STUDENT CAREER TRACK QUICK-PRESETS (Fresher / Placement / SWE / AI-ML / Hackathon) */}
+          <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+                  Built for Students &amp; Freshers (0 Internships? No Problem!)
+                </span>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                  Quick-Configure CV for Your Target Application Track
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500">
+                Empty sections (like Experience) hide automatically until you add one
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {STUDENT_ROLE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    const { nextCv, summaryNote } = applyStudentRolePreset(cv, preset.id);
+                    setCv(nextCv);
+                    setHasExplicitCustomFormat(true);
+                    showToast(summaryNote);
+                  }}
+                  className="text-left p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/60 hover:border-indigo-400 transition group flex flex-col justify-between gap-2"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-1.5 mb-1">
+                      <span className="text-xs font-bold text-slate-900 group-hover:text-indigo-800">
+                        {preset.label}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold shrink-0">
+                        {preset.badge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">{preset.description}</p>
+                  </div>
+                  <span className="text-[11px] font-semibold text-indigo-600 group-hover:underline">
+                    Apply Track Setup →
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+
           {/* 1. Choose ANY Overleaf Preset OR Build / Clone Your Own Custom CV Format */}
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -979,6 +1654,7 @@ export default function LeafCVStudio() {
                     setCv(BLANK_STUDENT_CV);
                     setHasExplicitCustomFormat(false);
                     setHasUserUploadedCv(false);
+                    setClonedFormatSourceName('');
                     setClonedPdfPayload(null);
                     setCloneStatus('');
                     setImportedSources([]);
@@ -997,6 +1673,7 @@ export default function LeafCVStudio() {
                     setCv(SAMPLE_ARJUN_CV);
                     setHasExplicitCustomFormat(false);
                     setHasUserUploadedCv(false);
+                    setClonedFormatSourceName('');
                     setClonedPdfPayload(null);
                     setCloneStatus('');
                     setImportedSources([]);
@@ -1107,17 +1784,41 @@ export default function LeafCVStudio() {
                     <p className="text-[11px] text-slate-500">
                       Have a senior&apos;s CV PDF or even a screenshot/photo of a resume? Upload it and we&apos;ll match its columns, font & section order!
                     </p>
-                    <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-slate-300 hover:border-emerald-600 text-xs font-semibold text-slate-800 cursor-pointer shadow-sm">
-                      <Upload className="w-3.5 h-3.5 text-emerald-600" />
-                      {cloningFormat ? 'Analyzing Format...' : 'Upload Reference PDF or Image'}
-                      <input
-                        type="file"
-                        accept="application/pdf,image/png,image/jpeg,image/webp"
-                        multiple
-                        onChange={handleCloneFromPdf}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-slate-300 hover:border-emerald-600 text-xs font-semibold text-slate-800 cursor-pointer shadow-sm">
+                        <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                        {cloningFormat
+                          ? 'Analyzing Format...'
+                          : clonedFormatSourceName
+                          ? 'Replace Reference Format File'
+                          : 'Upload Reference PDF or Image'}
+                        <input
+                          ref={cloneFormatInputRef}
+                          type="file"
+                          accept="application/pdf,image/png,image/jpeg,image/webp"
+                          multiple
+                          onChange={handleCloneFromPdf}
+                          className="hidden"
+                        />
+                      </label>
+                      {clonedFormatSourceName && (
+                        <button
+                          type="button"
+                          onClick={handleResetClonedFormat}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-xs font-semibold text-rose-700 transition"
+                          title="Remove cloned format and restore default layout"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove Format
+                        </button>
+                      )}
+                    </div>
+                    {clonedFormatSourceName && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-800">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>Active Reference Format: <strong>{clonedFormatSourceName}</strong></span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-2">
@@ -1565,10 +2266,30 @@ export default function LeafCVStudio() {
                     {importedSources.map((src) => (
                       <span
                         key={src.url}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium"
                       >
                         <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                         {src.label}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportedSources((prev) => prev.filter((p) => p.url !== src.url));
+                            setCv((prev) => {
+                              const b = { ...prev.basics };
+                              if (b.githubUrl === src.url) b.githubUrl = '';
+                              if (b.linkedinUrl === src.url) b.linkedinUrl = '';
+                              if (b.leetcodeUrl === src.url) b.leetcodeUrl = '';
+                              if (b.portfolioUrl === src.url) b.portfolioUrl = '';
+                              if (b.extraLinks) b.extraLinks = b.extraLinks.filter((l) => l.url !== src.url);
+                              return { ...prev, basics: b };
+                            });
+                            showToast(`Removed ${src.label} link!`);
+                          }}
+                          className="ml-0.5 text-emerald-700 hover:text-rose-600 font-bold"
+                          title={`Remove ${src.label}`}
+                        >
+                          ✕
+                        </button>
                       </span>
                     ))}
                     <span className="text-[11px] text-slate-400">
@@ -1609,26 +2330,90 @@ export default function LeafCVStudio() {
                       type="file"
                       accept="application/pdf,image/png,image/jpeg,image/webp"
                       multiple
-                      onChange={handlePdfUpload}
+                      onChange={(e) => handlePdfUpload(e)}
                       className="hidden"
                     />
                   </label>
 
-                  {/* Uploaded CVs Trail */}
+                  {/* Hidden single-file Replace Input for swapping a wrongly attached CV */}
+                  <input
+                    ref={replaceCvInputRef}
+                    type="file"
+                    accept="application/pdf,image/png,image/jpeg,image/webp"
+                    multiple
+                    onChange={(e) => handlePdfUpload(e, replacingFileId)}
+                    className="hidden"
+                  />
+
+                  {/* Uploaded CVs Trail with 1-Click Replace & Remove Controls */}
                   {importedFiles.length > 0 && (
-                    <div className="pt-1 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        Merged CVs ({importedFiles.length}):
-                      </span>
-                      {importedFiles.map((f) => (
-                        <span
-                          key={f.name}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-medium"
-                        >
-                          <CheckCircle2 className="w-3 h-3 text-indigo-600" />
-                          {f.name}
+                    <div className="pt-1 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          Attached CV{importedFiles.length > 1 ? `s (${importedFiles.length})` : ''}:
                         </span>
-                      ))}
+                        {importedFiles.length > 1 && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleTriggerReplaceCvFile('__ALL__')}
+                              className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition"
+                              title="Discard all attached CVs and replace with a new file"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              Replace All
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setImportedFiles([]);
+                                rebuildCvFromUploadedFileList([]);
+                                setPdfStatus({ loading: false, message: '' });
+                                showToast('Cleared all attached CVs!');
+                              }}
+                              className="text-[11px] font-semibold text-rose-700 hover:text-rose-900 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 border border-rose-200 transition"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Clear All
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        {importedFiles.map((f) => (
+                          <div
+                            key={f.id}
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                              <span className="font-semibold text-indigo-950 truncate" title={f.name}>
+                                {f.name}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleTriggerReplaceCvFile(f.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-300 text-[11px] font-semibold text-indigo-800 transition"
+                                title="Attached the wrong CV? Replace this file directly"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Replace
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveImportedCvFile(f.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 text-[11px] font-semibold text-rose-700 transition"
+                                title="Remove this attached CV"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1732,11 +2517,30 @@ export default function LeafCVStudio() {
                     {(cv.template === 'campus-emblem' ||
                       cv.template === 'iit-placement' ||
                       (cv.template === 'custom-studio' && customFmt.headerAlign === 'split-logo')) && (
-                      <label className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer flex items-center gap-1.5">
-                        <Upload className="w-3.5 h-3.5 text-emerald-600" />
-                        Change Logo
-                        <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
-                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer flex items-center gap-1.5">
+                          <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                          {cv.basics.showLogo && cv.basics.logoDataUrl ? 'Change Logo' : 'Upload Logo'}
+                          <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                        </label>
+                        {cv.basics.showLogo && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCv((prev) => ({
+                                ...prev,
+                                basics: { ...prev.basics, showLogo: false, logoDataUrl: '' },
+                              }));
+                              showToast('Removed college logo from CV header!');
+                            }}
+                            className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center gap-1.5 transition"
+                            title="Remove/hide college emblem from CV header"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remove Logo
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -2077,25 +2881,113 @@ export default function LeafCVStudio() {
 
                         {/* Optional Additional Details / Coursework / Honors List under Education */}
                         <div className="pt-1 space-y-2">
-                          <div className="flex items-center justify-between">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-slate-600">
                               Extra Details (Relevant Coursework, Honors, Minor, Rank...)
                             </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCv({
-                                  ...cv,
-                                  education: cv.education.map((e) =>
-                                    e.id === edu.id ? { ...e, details: [...(e.details || []), ''] } : e
-                                  ),
-                                })
-                              }
-                              className="text-xs font-semibold text-emerald-700 hover:underline flex items-center gap-1"
-                            >
-                              <Plus className="w-3.5 h-3.5" /> Add Detail Line
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShowCourseworkPickerForEduId(
+                                    showCourseworkPickerForEduId === edu.id ? null : edu.id
+                                  )
+                                }
+                                className="text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" /> + Quick Coursework Chips
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCv({
+                                    ...cv,
+                                    education: cv.education.map((e) =>
+                                      e.id === edu.id ? { ...e, details: [...(e.details || []), ''] } : e
+                                    ),
+                                  })
+                                }
+                                className="text-xs font-semibold text-emerald-700 hover:underline flex items-center gap-1"
+                              >
+                                <Plus className="w-3.5 h-3.5" /> Add Detail Line
+                              </button>
+                            </div>
                           </div>
+
+                          {/* 1-Click CS / Engineering Coursework Chips */}
+                          {showCourseworkPickerForEduId === edu.id && (
+                            <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold text-indigo-900">
+                                  Click subjects you have completed to append to &ldquo;Relevant Coursework:&rdquo;
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowCourseworkPickerForEduId(null)}
+                                  className="text-[11px] font-bold text-indigo-700 hover:underline"
+                                >
+                                  Done
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {CS_COURSEWORK_CHIPS.map((course) => {
+                                  const existingCourseLine = (edu.details || []).find((d) =>
+                                    /^relevant coursework:/i.test(d.trim())
+                                  );
+                                  const alreadyAdded = Boolean(
+                                    existingCourseLine &&
+                                      existingCourseLine.toLowerCase().includes(course.toLowerCase())
+                                  );
+                                  return (
+                                    <button
+                                      key={course}
+                                      type="button"
+                                      onClick={() => {
+                                        setCv((prev) => ({
+                                          ...prev,
+                                          education: prev.education.map((ed) => {
+                                            if (ed.id !== edu.id) return ed;
+                                            const dets = [...(ed.details || [])];
+                                            const cwIdx = dets.findIndex((d) =>
+                                              /^relevant coursework:/i.test(d.trim())
+                                            );
+                                            if (cwIdx >= 0) {
+                                              const cur = dets[cwIdx];
+                                              if (cur.toLowerCase().includes(course.toLowerCase())) {
+                                                // toggle remove
+                                                const rest = cur
+                                                  .replace(/^relevant coursework:\s*/i, '')
+                                                  .split(',')
+                                                  .map((s) => s.trim())
+                                                  .filter((s) => s && s.toLowerCase() !== course.toLowerCase());
+                                                if (rest.length === 0) {
+                                                  dets.splice(cwIdx, 1);
+                                                } else {
+                                                  dets[cwIdx] = `Relevant Coursework: ${rest.join(', ')}`;
+                                                }
+                                              } else {
+                                                dets[cwIdx] = `${cur.replace(/,\s*$/, '')}, ${course}`;
+                                              }
+                                            } else {
+                                              dets.push(`Relevant Coursework: ${course}`);
+                                            }
+                                            return { ...ed, details: dets };
+                                          }),
+                                        }));
+                                      }}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                                        alreadyAdded
+                                          ? 'bg-indigo-600 text-white border-indigo-600'
+                                          : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-400'
+                                      }`}
+                                    >
+                                      {alreadyAdded ? `✓ ${course}` : `+ ${course}`}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                           {(edu.details || []).map((det, dIdx) => (
                             <div key={dIdx} className="flex items-center gap-2">
                               <input
@@ -2297,41 +3189,74 @@ export default function LeafCVStudio() {
                                 <Plus className="w-3.5 h-3.5" /> Add Bullet Point
                               </button>
                             </div>
-                            {exp.bullets.map((bl, bIdx) => (
-                              <div key={bIdx} className="flex items-start gap-2">
-                                <textarea
-                                  rows={2}
-                                  value={bl}
-                                  onChange={(e) =>
-                                    setCv({
-                                      ...cv,
-                                      experience: cv.experience.map((x) =>
-                                        x.id === exp.id
-                                          ? { ...x, bullets: x.bullets.map((item, i) => (i === bIdx ? e.target.value : item)) }
-                                          : x
-                                      ),
-                                    })
-                                  }
-                                  className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCv({
-                                      ...cv,
-                                      experience: cv.experience.map((x) =>
-                                        x.id === exp.id
-                                          ? { ...x, bullets: x.bullets.filter((_, i) => i !== bIdx) }
-                                          : x
-                                      ),
-                                    })
-                                  }
-                                  className="p-2 text-slate-400 hover:text-rose-600"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            ))}
+                            {exp.bullets.map((bl, bIdx) => {
+                              const expCoach = evaluateStudentBullet(bl);
+                              return (
+                                <div key={bIdx} className="space-y-1.5">
+                                  <div className="flex items-start gap-2">
+                                    <textarea
+                                      rows={2}
+                                      value={bl}
+                                      onChange={(e) =>
+                                        setCv({
+                                          ...cv,
+                                          experience: cv.experience.map((x) =>
+                                            x.id === exp.id
+                                              ? { ...x, bullets: x.bullets.map((item, i) => (i === bIdx ? e.target.value : item)) }
+                                              : x
+                                          ),
+                                        })
+                                      }
+                                      className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCv({
+                                          ...cv,
+                                          experience: cv.experience.map((x) =>
+                                            x.id === exp.id
+                                              ? { ...x, bullets: x.bullets.filter((_, i) => i !== bIdx) }
+                                              : x
+                                          ),
+                                        })
+                                      }
+                                      className="p-2 text-slate-400 hover:text-rose-600"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                  {!expCoach.isStrong && expCoach.issue && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                                      <span>💡 {expCoach.issue}</span>
+                                      {expCoach.upgradedSuggestion && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setCv({
+                                              ...cv,
+                                              experience: cv.experience.map((x) =>
+                                                x.id === exp.id
+                                                  ? {
+                                                      ...x,
+                                                      bullets: x.bullets.map((item, i) =>
+                                                        i === bIdx ? expCoach.upgradedSuggestion! : item
+                                                      ),
+                                                    }
+                                                  : x
+                                              ),
+                                            })
+                                          }
+                                          className="px-2.5 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0"
+                                        >
+                                          Apply XYZ Fix
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
@@ -2693,46 +3618,77 @@ export default function LeafCVStudio() {
 
                           {proj.bullets.map((bText, bIdx) => {
                             const isPolishing = polishingKey === `${proj.id}-${bIdx}`;
+                            const projCoach = evaluateStudentBullet(bText, proj.techStack);
                             return (
-                              <div key={bIdx} className="flex items-start gap-2">
-                                <textarea
-                                  rows={2}
-                                  value={bText}
-                                  onChange={(e) =>
-                                    setCv({
-                                      ...cv,
-                                      projects: cv.projects.map((p) =>
-                                        p.id === proj.id
-                                          ? { ...p, bullets: p.bullets.map((bl, idx) => (idx === bIdx ? e.target.value : bl)) }
-                                          : p
-                                      ),
-                                    })
-                                  }
-                                  className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isPolishing}
-                                  onClick={() => handlePolishBullet(proj.id, bIdx)}
-                                  className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold flex items-center gap-1 shrink-0 transition"
-                                >
-                                  {isPolishing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-                                  Polish
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCv({
-                                      ...cv,
-                                      projects: cv.projects.map((p) =>
-                                        p.id === proj.id ? { ...p, bullets: p.bullets.filter((_, idx) => idx !== bIdx) } : p
-                                      ),
-                                    })
-                                  }
-                                  className="p-2 text-slate-400 hover:text-rose-600"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
+                              <div key={bIdx} className="space-y-1.5">
+                                <div className="flex items-start gap-2">
+                                  <textarea
+                                    rows={2}
+                                    value={bText}
+                                    onChange={(e) =>
+                                      setCv({
+                                        ...cv,
+                                        projects: cv.projects.map((p) =>
+                                          p.id === proj.id
+                                            ? { ...p, bullets: p.bullets.map((bl, idx) => (idx === bIdx ? e.target.value : bl)) }
+                                            : p
+                                        ),
+                                      })
+                                    }
+                                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isPolishing}
+                                    onClick={() => handlePolishBullet(proj.id, bIdx)}
+                                    className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold flex items-center gap-1 shrink-0 transition"
+                                  >
+                                    {isPolishing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+                                    Polish
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCv({
+                                        ...cv,
+                                        projects: cv.projects.map((p) =>
+                                          p.id === proj.id ? { ...p, bullets: p.bullets.filter((_, idx) => idx !== bIdx) } : p
+                                        ),
+                                      })
+                                    }
+                                    className="p-2 text-slate-400 hover:text-rose-600"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                                {!projCoach.isStrong && projCoach.issue && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                                    <span>💡 {projCoach.issue}</span>
+                                    {projCoach.upgradedSuggestion && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setCv({
+                                            ...cv,
+                                            projects: cv.projects.map((p) =>
+                                              p.id === proj.id
+                                                ? {
+                                                    ...p,
+                                                    bullets: p.bullets.map((bl, idx) =>
+                                                      idx === bIdx ? projCoach.upgradedSuggestion! : bl
+                                                    ),
+                                                  }
+                                                : p
+                                            ),
+                                          })
+                                        }
+                                        className="px-2.5 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0"
+                                      >
+                                        Apply XYZ Fix
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
@@ -2808,22 +3764,86 @@ export default function LeafCVStudio() {
                     ))}
                   </div>
 
-                  <div className="pt-2 space-y-3">
-                    <CleanInput
-                      label="Soft Skills / Core Competencies (Bullet-separated)"
-                      value={cv.softSkills}
-                      onChange={(v) => setCv({ ...cv, softSkills: v })}
-                    />
+                  <div className="pt-2 space-y-3 border-t border-slate-100">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Current Focus Note (Bottom of Campus CV — leave empty to hide)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={cv.currentFocus}
-                        onChange={(e) => setCv({ ...cv, currentFocus: e.target.value })}
-                        className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
-                      />
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-semibold text-slate-700">
+                          Soft Skills / Core Competencies (Optional)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isSectionHidden(cv, 'competencies')) {
+                              toggleBuiltinSectionHidden('competencies', false);
+                            } else {
+                              setCv({
+                                ...cv,
+                                softSkills: '',
+                                hiddenSections: Array.from(
+                                  new Set<BuiltinSectionKey>([...(cv.hiddenSections || []), 'competencies'])
+                                ),
+                              });
+                              showToast('Removed Core Competencies from CV!');
+                            }
+                          }}
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-lg border transition ${
+                            isSectionHidden(cv, 'competencies')
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                              : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                          }`}
+                        >
+                          {isSectionHidden(cv, 'competencies') ? '+ Restore Section' : '✕ Remove Section'}
+                        </button>
+                      </div>
+                      {!isSectionHidden(cv, 'competencies') && (
+                        <input
+                          value={cv.softSkills}
+                          placeholder="Leadership • Problem Solving • Clear Communication..."
+                          onChange={(e) => setCv({ ...cv, softSkills: e.target.value })}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-semibold text-slate-700">
+                          Current Focus Note (Optional)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isSectionHidden(cv, 'currentFocus')) {
+                              toggleBuiltinSectionHidden('currentFocus', false);
+                            } else {
+                              setCv({
+                                ...cv,
+                                currentFocus: '',
+                                hiddenSections: Array.from(
+                                  new Set<BuiltinSectionKey>([...(cv.hiddenSections || []), 'currentFocus'])
+                                ),
+                              });
+                              showToast('Removed Current Focus from CV!');
+                            }
+                          }}
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-lg border transition ${
+                            isSectionHidden(cv, 'currentFocus')
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                              : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                          }`}
+                        >
+                          {isSectionHidden(cv, 'currentFocus') ? '+ Restore Section' : '✕ Remove Section'}
+                        </button>
+                      </div>
+                      {!isSectionHidden(cv, 'currentFocus') && (
+                        <textarea
+                          rows={2}
+                          value={cv.currentFocus}
+                          placeholder="Deepening DSA, System Design & Production AI..."
+                          onChange={(e) => setCv({ ...cv, currentFocus: e.target.value })}
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                      )}
                     </div>
                   </div>
                 </div>
@@ -3002,15 +4022,61 @@ export default function LeafCVStudio() {
               {/* SECTION 6: CORE COMPETENCIES & CURRENT FOCUS */}
               {section === 'competencies' && (
                 <div className="space-y-6">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900">Core Competencies & Current Focus</h2>
-                    <p className="text-xs text-slate-500 mt-1">
-                      These bottom CV sections highlight your interpersonal/leadership strengths and what you are actively building or preparing for right now. You can edit them here or click directly on the live CV preview on the right!
-                    </p>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-900">Core Competencies &amp; Current Focus</h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Both sections are 100% optional — edit them, rename their headings, or remove either (or both!) from your CV in 1 click.
+                      </p>
+                    </div>
+
+                    {(!isSectionHidden(cv, 'competencies') || !isSectionHidden(cv, 'currentFocus')) ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCv({
+                            ...cv,
+                            softSkills: '',
+                            currentFocus: '',
+                            hiddenSections: Array.from(
+                              new Set<BuiltinSectionKey>([...(cv.hiddenSections || []), 'competencies', 'currentFocus'])
+                            ),
+                          });
+                          showToast('Removed Core Competencies & Current Focus from CV!');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 hover:border-rose-600 text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Remove Both Sections
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCv({
+                            ...cv,
+                            hiddenSections: (cv.hiddenSections || []).filter(
+                              (k) => k !== 'competencies' && k !== 'currentFocus'
+                            ),
+                          });
+                          showToast('Restored Core Competencies & Current Focus!');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Restore Both Sections
+                      </button>
+                    )}
                   </div>
 
                   {/* Core Competencies Card */}
-                  <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
+                  <div
+                    className={`p-5 rounded-2xl border space-y-3 transition ${
+                      isSectionHidden(cv, 'competencies')
+                        ? 'border-dashed border-slate-300 bg-slate-50/40 opacity-75'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <label className="block text-[11px] font-bold uppercase tracking-wider text-emerald-700 mb-0.5">
@@ -3018,43 +4084,89 @@ export default function LeafCVStudio() {
                         </label>
                         <input
                           value={getSectionHeading(cv, 'competencies', 'Core Competencies')}
+                          disabled={isSectionHidden(cv, 'competencies')}
                           onChange={(e) => updateBuiltinSectionTitle('competencies', e.target.value)}
-                          className="text-base font-bold text-slate-900 bg-white border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-emerald-600"
+                          className="text-base font-bold text-slate-900 bg-white border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-emerald-600 disabled:bg-slate-100"
                         />
                       </div>
-                      {!cv.softSkills.trim() && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCv({
-                              ...cv,
-                              softSkills:
-                                'Analytical Problem Solving • Team Leadership • Rapid Prototyping • Clear Technical Communication • High-Pressure Adaptability',
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                        >
-                          + Fill Sample Competencies
-                        </button>
-                      )}
+
+                      <div className="flex items-center gap-2">
+                        {!isSectionHidden(cv, 'competencies') && !cv.softSkills.trim() && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCv({
+                                ...cv,
+                                softSkills:
+                                  'Analytical Problem Solving • Team Leadership • Rapid Prototyping • Clear Technical Communication • High-Pressure Adaptability',
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            + Fill Sample
+                          </button>
+                        )}
+
+                        {isSectionHidden(cv, 'competencies') ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              toggleBuiltinSectionHidden('competencies', false);
+                              showToast('Restored Core Competencies section!');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Restore to CV
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCv({
+                                ...cv,
+                                softSkills: '',
+                                hiddenSections: Array.from(
+                                  new Set<BuiltinSectionKey>([...(cv.hiddenSections || []), 'competencies'])
+                                ),
+                              });
+                              showToast('Removed Core Competencies from CV!');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold flex items-center gap-1 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Remove Section
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Competencies List (Bullet `•` or comma separated — leave empty to hide on exported PDF)
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={cv.softSkills}
-                        placeholder="Analytical Problem Solving • Team Leadership & Mentoring • Clear Technical Communication..."
-                        onChange={(e) => setCv({ ...cv, softSkills: e.target.value })}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
+                    {isSectionHidden(cv, 'competencies') ? (
+                      <p className="text-xs text-slate-500 italic">
+                        This section is removed from your live CV, PDF, and Overleaf LaTeX export. Click &ldquo;Restore to CV&rdquo; anytime to bring it back.
+                      </p>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Competencies List (Bullet `•` or comma separated)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={cv.softSkills}
+                          placeholder="Analytical Problem Solving • Team Leadership & Mentoring • Clear Technical Communication..."
+                          onChange={(e) => setCv({ ...cv, softSkills: e.target.value })}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Current Focus Card */}
-                  <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
+                  <div
+                    className={`p-5 rounded-2xl border space-y-3 transition ${
+                      isSectionHidden(cv, 'currentFocus')
+                        ? 'border-dashed border-slate-300 bg-slate-50/40 opacity-75'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <label className="block text-[11px] font-bold uppercase tracking-wider text-emerald-700 mb-0.5">
@@ -3062,39 +4174,79 @@ export default function LeafCVStudio() {
                         </label>
                         <input
                           value={getSectionHeading(cv, 'currentFocus', 'Current Focus')}
+                          disabled={isSectionHidden(cv, 'currentFocus')}
                           onChange={(e) => updateBuiltinSectionTitle('currentFocus', e.target.value)}
-                          className="text-base font-bold text-slate-900 bg-white border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-emerald-600"
+                          className="text-base font-bold text-slate-900 bg-white border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-emerald-600 disabled:bg-slate-100"
                         />
                       </div>
-                      {!cv.currentFocus.trim() && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCv({
-                              ...cv,
-                              currentFocus:
-                                'Deepening Data Structures & Algorithms, System Design fundamentals, and building production-ready AI & Full-Stack software applications.',
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                        >
-                          + Fill Sample Current Focus
-                        </button>
-                      )}
+
+                      <div className="flex items-center gap-2">
+                        {!isSectionHidden(cv, 'currentFocus') && !cv.currentFocus.trim() && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCv({
+                                ...cv,
+                                currentFocus:
+                                  'Deepening Data Structures & Algorithms, System Design fundamentals, and building production-ready AI & Full-Stack software applications.',
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            + Fill Sample
+                          </button>
+                        )}
+
+                        {isSectionHidden(cv, 'currentFocus') ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              toggleBuiltinSectionHidden('currentFocus', false);
+                              showToast('Restored Current Focus section!');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Restore to CV
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCv({
+                                ...cv,
+                                currentFocus: '',
+                                hiddenSections: Array.from(
+                                  new Set<BuiltinSectionKey>([...(cv.hiddenSections || []), 'currentFocus'])
+                                ),
+                              });
+                              showToast('Removed Current Focus from CV!');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold flex items-center gap-1 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Remove Section
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Current Focus Statement (leave empty to hide on exported PDF)
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={cv.currentFocus}
-                        placeholder="Deepening Data Structures & Algorithms in C++/Python, scalable backend engineering, and..."
-                        onChange={(e) => setCv({ ...cv, currentFocus: e.target.value })}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
+                    {isSectionHidden(cv, 'currentFocus') ? (
+                      <p className="text-xs text-slate-500 italic">
+                        This section is removed from your live CV, PDF, and Overleaf LaTeX export. Click &ldquo;Restore to CV&rdquo; anytime to bring it back.
+                      </p>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Current Focus Statement
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={cv.currentFocus}
+                          placeholder="Deepening Data Structures & Algorithms in C++/Python, scalable backend engineering, and..."
+                          onChange={(e) => setCv({ ...cv, currentFocus: e.target.value })}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -3382,36 +4534,40 @@ export default function LeafCVStudio() {
                 })()}
             </div>
 
-            {/* Bottom Back / Next Navigation Footer */}
-            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+            {/* Bottom Back / Next / Always-Visible Step 3 Jump Footer */}
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2.5">
               <button
                 onClick={() => {
                   if (currentSecIndex > 0) setSection(sectionOrder[currentSecIndex - 1]);
                   else setStep('setup');
                 }}
-                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-sm font-medium text-slate-700 flex items-center gap-1.5"
+                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs sm:text-sm font-medium text-slate-700 flex items-center gap-1.5"
               >
                 <ArrowLeft className="w-4 h-4" />
-                {currentSecIndex > 0 ? 'Previous Section' : 'Back to Setup'}
+                {currentSecIndex > 0 ? 'Previous' : 'Back to Setup'}
               </button>
 
-              {currentSecIndex < sectionOrder.length - 1 ? (
-                <button
-                  onClick={() => setSection(sectionOrder[currentSecIndex + 1])}
-                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold flex items-center gap-2"
-                >
-                  Next: {sectionTabs[currentSecIndex + 1].label}
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {currentSecIndex < sectionOrder.length - 1 && (
+                  <button
+                    onClick={() => setSection(sectionOrder[currentSecIndex + 1])}
+                    className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5"
+                  >
+                    Next: {sectionTabs[currentSecIndex + 1].label}
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
+
                 <button
                   onClick={() => setStep('export')}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm"
+                  className="px-4 sm:px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold flex items-center gap-2 shadow-sm transition"
+                  title="Jump directly to Step 3: ATS Check & Export from any section"
                 >
-                  Review ATS Score & Export
+                  <ShieldCheck className="w-4 h-4" />
+                  Step 3: ATS Check & Export
                   <ArrowRight className="w-4 h-4" />
                 </button>
-              )}
+              </div>
             </div>
           </div>
 
@@ -3443,30 +4599,62 @@ export default function LeafCVStudio() {
                   <option value="custom-studio">Custom Format Studio</option>
                 </select>
 
-                {/* Live Customize Layout Toggle Right Above the A4 Sheet! */}
+                {/* Live Customize Lines & Layout Toggle Right Above the A4 Sheet! */}
                 <button
                   type="button"
-                  onClick={() => {
-                    if (cv.template !== 'custom-studio') {
-                      setCv((p) => ({ ...p, template: 'custom-studio' }));
-                      setShowLiveFormatDrawer(true);
-                    } else {
-                      setShowLiveFormatDrawer((v) => !v);
-                    }
-                  }}
+                  onClick={() => setShowLiveFormatDrawer((v) => !v)}
                   className={`px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition ${
-                    cv.template === 'custom-studio' && showLiveFormatDrawer
+                    showLiveFormatDrawer
                       ? 'bg-emerald-600 text-white border-emerald-600'
                       : 'bg-white text-slate-700 border-slate-300 hover:border-emerald-600'
                   }`}
                 >
                   <Sliders className="w-3.5 h-3.5" />
-                  Customize Layout
+                  {showLiveFormatDrawer ? 'Hide Format & Line Tools' : 'Lines, Fonts & Spacing Tools'}
                 </button>
               </div>
 
-              {/* Clean Zoom Controls so A4 Sheet Never Feels Cramped! */}
-              <div className="flex items-center gap-1.5">
+              {/* Clean 1-Page Meter + Auto-Fit + Zoom + Instant Print Right in Step 2! */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isOverflowingOnePage ? (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 font-semibold text-[11px]">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>Spills to Page 2 (~{approxExtraLines} lines)</span>
+                    <button
+                      type="button"
+                      onClick={handleAutoFitOnePage}
+                      className="ml-1 px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-800 text-white text-[10px] font-bold flex items-center gap-1 transition"
+                      title="Tighten margins, font size & line spacing to fit cleanly onto 1 A4 page"
+                    >
+                      <Maximize2 className="w-3 h-3" />
+                      Fit to 1 Page
+                    </button>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100/80 border border-emerald-300 text-emerald-900 font-semibold text-[11px]">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                    Fits 1 Page ({Math.min(100, Math.round((sheetHeightPx / 1200) * 100))}%)
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handlePrintPdf}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm"
+                  title="Download / Print PDF directly from Step 2"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Save PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStep('export')}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 mr-1 shadow-sm transition"
+                  title="Go directly to Step 3: ATS Check & Export"
+                >
+                  Step 3: ATS & Export
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
                 <button
                   onClick={() => setPreviewZoom((z) => Math.max(0.55, Number((z - 0.08).toFixed(2))))}
                   className="p-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50"
@@ -3485,16 +4673,101 @@ export default function LeafCVStudio() {
               </div>
             </div>
 
-            {/* LIVE CUSTOM FORMAT DRAWER RIGHT ABOVE THE A4 PREVIEW */}
-            {cv.template === 'custom-studio' && showLiveFormatDrawer && (
-              <div className="print:hidden bg-white border-b border-slate-300 px-5 py-3.5 space-y-3 shadow-sm">
-                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 text-xs">
+            {/* ALWAYS-VISIBLE QUICK FORMATTING STRIP + EXPANDABLE FULL DESIGN STUDIO IN STEP 2 */}
+            <div className="print:hidden bg-white border-b border-slate-200 px-5 py-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-slate-700 shadow-sm">
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-500 uppercase text-[10px]">Section Line:</span>
+                <select
+                  value={customFmt.sectionRule}
+                  onChange={(e) => updateCustomFmt({ sectionRule: e.target.value as CustomFormatConfig['sectionRule'] })}
+                  className="rounded-md border border-slate-300 bg-slate-50 px-2 py-1 font-semibold text-slate-800"
+                >
+                  <option value="thick-gray">Campus Gray Bar</option>
+                  <option value="thin-line">Classic Thin Line</option>
+                  <option value="double-line">Double Academic Line</option>
+                  <option value="dashed-line">Dashed Line</option>
+                  <option value="accent-bar">Side-by-Side Bar</option>
+                  <option value="shaded-box">IIT Shaded Box</option>
+                  <option value="none">No Line</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-500 uppercase text-[10px]">Line Weight:</span>
+                <select
+                  value={customFmt.ruleThickness || 'medium'}
+                  onChange={(e) => updateCustomFmt({ ruleThickness: e.target.value as CustomFormatConfig['ruleThickness'] })}
+                  className="rounded-md border border-slate-300 bg-slate-50 px-2 py-1 font-medium text-slate-800"
+                >
+                  <option value="thin">Thin (1px)</option>
+                  <option value="medium">Medium (2px)</option>
+                  <option value="thick">Bold (3px)</option>
+                </select>
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none px-2 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(customFmt.headerDivider)}
+                  onChange={(e) => updateCustomFmt({ headerDivider: e.target.checked })}
+                  className="rounded text-emerald-600"
+                />
+                <span>Top Header Line</span>
+              </label>
+
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-500 uppercase text-[10px]">Line Color:</span>
+                <input
+                  type="color"
+                  value={customFmt.accentColor}
+                  onChange={(e) => updateCustomFmt({ accentColor: e.target.value })}
+                  className="w-6 h-6 rounded border border-slate-300 cursor-pointer p-0.5 bg-white"
+                  title="Accent & Line Color"
+                />
+              </div>
+
+              <div className="flex items-center gap-1">
+                <span className="font-bold text-slate-500 uppercase text-[10px] mr-0.5">Text:</span>
+                <button
+                  type="button"
+                  onClick={() => document.execCommand('bold')}
+                  onMouseDown={(e) => e.preventDefault()}
+                  className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-bold text-slate-800"
+                  title="Bold selected text on CV paper (Ctrl+B)"
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  onClick={() => document.execCommand('italic')}
+                  onMouseDown={(e) => e.preventDefault()}
+                  className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 italic font-serif text-slate-800"
+                  title="Italicize selected text on CV paper (Ctrl+I)"
+                >
+                  I
+                </button>
+                <button
+                  type="button"
+                  onClick={() => document.execCommand('underline')}
+                  onMouseDown={(e) => e.preventDefault()}
+                  className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 underline text-slate-800"
+                  title="Underline selected text on CV paper (Ctrl+U)"
+                >
+                  U
+                </button>
+              </div>
+            </div>
+
+            {/* EXPANDABLE FULL TYPOGRAPHY, SPACING, MARGINS, BULLETS & REORDER STUDIO IN STEP 2 */}
+            {showLiveFormatDrawer && (
+              <div className="print:hidden bg-slate-50 border-b border-slate-300 px-5 py-3.5 space-y-3 shadow-inner">
+                <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2.5 text-xs">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Columns</label>
                     <select
                       value={customFmt.layoutColumns}
                       onChange={(e) => updateCustomFmt({ layoutColumns: e.target.value as CustomFormatConfig['layoutColumns'] })}
-                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1.5 font-medium"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
                     >
                       <option value="single">1-Column</option>
                       <option value="two-left">2-Col (Left Bar)</option>
@@ -3503,11 +4776,11 @@ export default function LeafCVStudio() {
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Header</label>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Header Align</label>
                     <select
                       value={customFmt.headerAlign}
                       onChange={(e) => updateCustomFmt({ headerAlign: e.target.value as CustomFormatConfig['headerAlign'] })}
-                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1.5 font-medium"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
                     >
                       <option value="split-logo">Split + Logo</option>
                       <option value="center">Centered</option>
@@ -3516,11 +4789,11 @@ export default function LeafCVStudio() {
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Font</label>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Font Family</label>
                     <select
                       value={customFmt.fontFamily}
                       onChange={(e) => updateCustomFmt({ fontFamily: e.target.value as CustomFormatConfig['fontFamily'] })}
-                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1.5 font-medium"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
                     >
                       <option value="sans">Modern Sans</option>
                       <option value="serif">LaTeX Serif</option>
@@ -3529,70 +4802,150 @@ export default function LeafCVStudio() {
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Divider</label>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Font Size</label>
                     <select
-                      value={customFmt.sectionRule}
-                      onChange={(e) => updateCustomFmt({ sectionRule: e.target.value as CustomFormatConfig['sectionRule'] })}
-                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1.5 font-medium"
+                      value={customFmt.fontSizeScale || 'normal'}
+                      onChange={(e) => updateCustomFmt({ fontSizeScale: e.target.value as CustomFormatConfig['fontSizeScale'] })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
                     >
-                      <option value="thick-gray">Campus Gray Bar</option>
-                      <option value="thin-line">Classic Thin Line</option>
-                      <option value="shaded-box">IIT Boxed + Table</option>
-                      <option value="accent-bar">Accent Bar</option>
-                      <option value="none">No Line</option>
+                      <option value="small">Small (9pt)</option>
+                      <option value="normal">Standard (10pt)</option>
+                      <option value="large">Large (11pt)</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Color & Density</label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="color"
-                        value={customFmt.accentColor}
-                        onChange={(e) => updateCustomFmt({ accentColor: e.target.value })}
-                        className="w-7 h-7 rounded border border-slate-300 cursor-pointer p-0.5 bg-white shrink-0"
-                      />
-                      <select
-                        value={customFmt.density}
-                        onChange={(e) => updateCustomFmt({ density: e.target.value as CustomFormatConfig['density'] })}
-                        className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-1.5 py-1.5 font-medium"
-                      >
-                        <option value="compact">Compact</option>
-                        <option value="balanced">Balanced</option>
-                        <option value="spacious">Spacious</option>
-                      </select>
-                    </div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Line Spacing</label>
+                    <select
+                      value={customFmt.lineSpacing || 'normal'}
+                      onChange={(e) => updateCustomFmt({ lineSpacing: e.target.value as CustomFormatConfig['lineSpacing'] })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
+                    >
+                      <option value="tight">Tight (Fit 1 Page)</option>
+                      <option value="normal">Balanced</option>
+                      <option value="relaxed">Relaxed</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Page Margins</label>
+                    <select
+                      value={customFmt.pageMargins || 'standard'}
+                      onChange={(e) => updateCustomFmt({ pageMargins: e.target.value as CustomFormatConfig['pageMargins'] })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
+                    >
+                      <option value="narrow">Narrow (Max Fit)</option>
+                      <option value="standard">Standard</option>
+                      <option value="wide">Wide</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Bullet Style</label>
+                    <select
+                      value={customFmt.bulletStyle || 'disc'}
+                      onChange={(e) => updateCustomFmt({ bulletStyle: e.target.value as CustomFormatConfig['bulletStyle'] })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
+                    >
+                      <option value="disc">• Solid Dot</option>
+                      <option value="dash">– Clean Dash</option>
+                      <option value="arrow">▸ Arrow</option>
+                      <option value="square">▪ Square</option>
+                    </select>
                   </div>
                 </div>
 
-                {/* Live Section Order Strip */}
+                {/* Live Section Order + Show/Hide Toggle Strip */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
-                  <span className="text-[11px] font-bold text-slate-600 mr-1">Reorder:</span>
-                  {customFmt.sectionOrder.map((secKey, idx) => (
-                    <span
-                      key={secKey}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
-                    >
-                      <span className="capitalize">{getSectionLabelByKey(secKey)}</span>
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveSectionOrder(secKey, -1)}
-                        className="hover:text-emerald-600 disabled:opacity-30"
+                  <span className="text-[11px] font-bold text-slate-600 mr-1">Reorder / Toggle Sections:</span>
+                  {customFmt.sectionOrder.map((secKey, idx) => {
+                    const isBuiltin = !secKey.startsWith('custom-');
+                    const hidden = isBuiltin && isSectionHidden(cv, secKey as BuiltinSectionKey);
+                    return (
+                      <span
+                        key={secKey}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold transition ${
+                          hidden
+                            ? 'bg-slate-50 border-dashed border-slate-300 text-slate-400 line-through'
+                            : 'bg-slate-100 border-slate-200 text-slate-700'
+                        }`}
                       >
-                        <ArrowUp className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === customFmt.sectionOrder.length - 1}
-                        onClick={() => moveSectionOrder(secKey, 1)}
-                        className="hover:text-emerald-600 disabled:opacity-30"
-                      >
-                        <ArrowDown className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
+                        <span className="capitalize">{getSectionLabelByKey(secKey)}</span>
+                        {!hidden && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => moveSectionOrder(secKey, -1)}
+                              className="hover:text-emerald-600 disabled:opacity-30"
+                              title="Move section up"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === customFmt.sectionOrder.length - 1}
+                              onClick={() => moveSectionOrder(secKey, 1)}
+                              className="hover:text-emerald-600 disabled:opacity-30"
+                              title="Move section down"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
+                        {isBuiltin ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleBuiltinSectionHidden(secKey as BuiltinSectionKey)}
+                            className={`ml-0.5 font-bold px-1 rounded ${
+                              hidden
+                                ? 'text-emerald-600 hover:bg-emerald-50 no-underline'
+                                : 'text-slate-400 hover:text-rose-600'
+                            }`}
+                            title={hidden ? 'Restore this section to CV' : 'Hide / remove this section from CV'}
+                          >
+                            {hidden ? '+' : '✕'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCv((prev) => ({
+                                ...prev,
+                                customSections: (prev.customSections || []).filter((s) => s.id !== secKey),
+                              }))
+                            }
+                            className="ml-0.5 font-bold px-1 text-slate-400 hover:text-rose-600"
+                            title="Delete custom section"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
                 </div>
+              </div>
+            )}
+
+            {/* Subtle Restore Bar Whenever Any Built-In Section Was Removed */}
+            {(cv.hiddenSections || []).length > 0 && (
+              <div className="print:hidden bg-amber-50/80 border-b border-amber-200 px-5 py-1.5 flex flex-wrap items-center gap-2 text-[11px] text-amber-900">
+                <span className="font-semibold">Removed from CV:</span>
+                {(cv.hiddenSections || []).map((hk) => (
+                  <button
+                    key={hk}
+                    type="button"
+                    onClick={() => {
+                      toggleBuiltinSectionHidden(hk, false);
+                      showToast(`Restored "${getSectionLabelByKey(hk)}" to CV!`);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-emerald-50 border border-amber-300 hover:border-emerald-400 text-slate-700 hover:text-emerald-800 font-semibold transition"
+                  >
+                    <Plus className="w-3 h-3 text-emerald-600" />
+                    Restore {getSectionLabelByKey(hk)}
+                  </button>
+                ))}
               </div>
             )}
 
@@ -3622,29 +4975,45 @@ export default function LeafCVStudio() {
         <>
           <main className="print:hidden max-w-5xl mx-auto w-full px-6 py-10 space-y-8">
           {/* Export Cards Top Row */}
-          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-            <div className="space-y-2 max-w-xl">
+          <div className="bg-white rounded-3xl border border-slate-200 p-7 sm:p-8 shadow-sm space-y-5">
+            <div className="space-y-1.5 max-w-3xl">
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">Ready for Applications</span>
-              <h2 className="text-2xl font-bold text-slate-900">Download Your Overleaf CV Package</h2>
+              <h2 className="text-2xl font-bold text-slate-900">Launch in Overleaf or Download PDF</h2>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Upload the `.ZIP` directly to <strong>Overleaf → New Project → Upload Project</strong> to get a 100% pure LaTeX PDF, or save as a PDF directly right now.
+                Click <strong>Open Directly in Overleaf ↗</strong> to compile immediately in the cloud without uploading anything, download the full Overleaf <code>.ZIP</code> (with college emblem), or save your A4 PDF right now.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={handleLaunchDirectlyInOverleaf}
+                className="px-5 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md flex items-center gap-2 transition"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Open Directly in Overleaf
+              </button>
               <button
                 onClick={handleDownloadOverleafZip}
-                className="px-6 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md flex items-center gap-2 transition"
+                className="px-5 py-3.5 rounded-2xl border-2 border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-sm flex items-center gap-2 transition"
               >
                 <Download className="w-4 h-4" />
-                Download Overleaf `.ZIP`
+                Download Overleaf .ZIP
               </button>
               <button
                 onClick={handlePrintPdf}
                 className="px-5 py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center gap-2 transition"
+                title="Automatically names your PDF CleanName_Resume.pdf!"
               >
                 <Printer className="w-4 h-4" />
                 Save PDF Directly
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowStep3PreviewModal(true)}
+                className="px-4 py-3.5 rounded-2xl border-2 border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-bold text-sm flex items-center gap-2 transition"
+              >
+                <Eye className="w-4 h-4 text-indigo-700" />
+                Preview Final A4 CV
               </button>
               <button
                 onClick={handleCopyLatex}
@@ -3656,15 +5025,145 @@ export default function LeafCVStudio() {
             </div>
           </div>
 
-          {/* Recruiter ATS Readiness Report */}
+          {/* JOB DESCRIPTION (JD) ATS KEYWORD MATCHER & ROLE TAILOR FOR STUDENTS */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1">
+                <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
+                  Target Internship / Placement Role Matcher
+                </span>
+                <h3 className="text-lg font-bold text-slate-900">
+                  Paste Any Company Job Description (JD) to Check ATS Keyword Fit
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Instantly see which required skills &amp; engineering keywords your CV already matches — and 1-click add any missing skills you genuinely know.
+                </p>
+              </div>
+
+              {jdText.trim() && jdReport.totalDetectedInJd > 0 && (
+                <div
+                  className={`px-4 py-2.5 rounded-2xl border-2 text-center shrink-0 ${
+                    jdReport.matchPercent >= 75
+                      ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                      : 'bg-amber-50 border-amber-500 text-amber-800'
+                  }`}
+                >
+                  <div className="text-xl font-extrabold leading-none">{jdReport.matchPercent}%</div>
+                  <div className="text-[10px] font-semibold mt-0.5">
+                    JD Match ({jdReport.matched.length}/{jdReport.totalDetectedInJd})
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-600">Paste Internship / Campus Drive Requirements:</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setJdText(
+                        'Looking for a Software Engineering / AI Intern proficient in Python, TypeScript, React, Next.js, FastAPI, REST APIs, PostgreSQL, Docker, Git, Linux, Data Structures & Algorithms, OOP, and LLMs / RAG.'
+                      )
+                    }
+                    className="text-xs font-semibold text-indigo-600 hover:underline"
+                  >
+                    Try Sample SWE + AI Intern JD
+                  </button>
+                  {jdText.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setJdText('')}
+                      className="text-xs text-slate-400 hover:text-slate-700"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <textarea
+                rows={4}
+                value={jdText}
+                onChange={(e) => setJdText(e.target.value)}
+                placeholder="Paste the job description from LinkedIn, Internshala, Unstop, Superset, or your college placement portal here..."
+                className="w-full rounded-2xl border border-slate-300 bg-slate-50/60 px-4 py-3 text-xs sm:text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-600"
+              />
+            </div>
+
+            {jdText.trim() && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                {/* Matched Keywords */}
+                <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      Matched in Your CV ({jdReport.matched.length})
+                    </span>
+                  </div>
+                  {jdReport.matched.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {jdReport.matched.map((kw) => (
+                        <span
+                          key={kw.label}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-xs font-semibold"
+                        >
+                          ✓ {kw.label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      No technical keywords matched yet — paste a technical JD or add skills to your CV.
+                    </p>
+                  )}
+                </div>
+
+                {/* Missing Keywords with 1-Click Add */}
+                <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-600" />
+                      Missing from Your CV ({jdReport.missing.length})
+                    </span>
+                    <span className="text-[10px] font-medium text-amber-800">Click any skill you know to add it!</span>
+                  </div>
+                  {jdReport.missing.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {jdReport.missing.map((kw) => (
+                        <button
+                          key={kw.label}
+                          type="button"
+                          onClick={() => handleAddKeywordToSkills(kw.label, kw.category)}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-600 hover:text-white hover:border-indigo-600 border border-amber-300 text-amber-900 text-xs font-semibold transition flex items-center gap-1"
+                          title={`Add ${kw.label} to your Technical Skills section (only click if you know it!)`}
+                        >
+                          <Plus className="w-3 h-3" /> {kw.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-emerald-700 font-semibold">
+                      Awesome! Your CV covers 100% of the technical keywords detected in this JD.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Recruiter ATS Readiness Report + 1-Click Auto-Fix + Interactive Missing-Info Prompts */}
           <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-5">
               <div className="flex items-center gap-3.5">
                 <div
                   className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center font-bold border-2 ${
-                    audit.score >= 85
+                    audit.score >= 90
                       ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
-                      : 'bg-amber-50 border-amber-500 text-amber-700'
+                      : audit.score >= 75
+                      ? 'bg-amber-50 border-amber-500 text-amber-700'
+                      : 'bg-rose-50 border-rose-500 text-rose-700'
                   }`}
                 >
                   <span className="text-2xl leading-none">{audit.score}</span>
@@ -3673,38 +5172,79 @@ export default function LeafCVStudio() {
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                     <ShieldCheck className="w-5 h-5 text-emerald-600" />
-                    Recruiter & ATS Audit Report
+                    Recruiter &amp; ATS Audit Report
+                    {audit.score >= 95 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">
+                        Placement-Ready ✓
+                      </span>
+                    )}
                   </h3>
                   <p className="text-sm text-slate-500">
-                    Checks your links, action verbs, graduation timeline, spelling, and ATS compatibility
+                    Every deduction is explained below — click <strong>Auto-Fix</strong> for instant text/format upgrades, or fill any missing link right inside its card!
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
-                  onClick={() => {
-                    const rep = upgradeCvToAtsStandard(cv);
-                    setCv(rep.upgradedCv);
-                    showToast(
-                      rep.changesMade.length > 0
-                        ? `ATS Auto-Upgraded (${rep.changesMade.length} sections standardized)!`
-                        : 'CV is already in crisp ATS-standard engineering style!'
-                    );
-                  }}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition"
+                  onClick={handleRunSmartAtsAutoFix}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition"
                 >
                   <Wand2 className="w-4 h-4" />
-                  1-Click Auto-Upgrade to ATS Standard
+                  1-Click Auto-Fix All Possible Issues
                 </button>
                 <button
                   onClick={() => setStep('edit')}
-                  className="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-sm font-semibold text-slate-700"
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-sm font-semibold text-slate-700"
                 >
                   ← Back to Edit CV
                 </button>
               </div>
             </div>
+
+            {lastAtsFixSummary.length > 0 && (
+              <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-indigo-600" />
+                    Auto-Fixes Applied to Your CV:
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowStep3PreviewModal(true)}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-200 text-xs text-indigo-800 font-semibold flex items-center gap-1 transition"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Preview Final CV
+                    </button>
+                    {preAutoFixSnapshot && (
+                      <button
+                        type="button"
+                        onClick={handleUndoSmartAtsAutoFix}
+                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-amber-300 text-xs text-amber-900 font-bold flex items-center gap-1 transition"
+                        title="Revert CV back to right before 1-Click Auto-Fix"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                        Undo Auto-Fix
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setLastAtsFixSummary([])}
+                      className="text-xs text-indigo-500 hover:text-indigo-800 font-semibold px-1"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                <ul className="list-disc pl-5 text-xs text-indigo-900 space-y-0.5">
+                  {lastAtsFixSummary.map((note, idx) => (
+                    <li key={idx}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {audit.issues.map((item) => (
@@ -3721,25 +5261,380 @@ export default function LeafCVStudio() {
                   {item.severity === 'critical' && <XCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />}
                   {item.severity === 'warning' && <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />}
                   {item.severity === 'good' && <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />}
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-bold text-slate-900">{item.title}</span>
                       <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-white/80 text-slate-600 border border-slate-200">
                         {item.category}
                       </span>
                     </div>
                     <p className="text-xs text-slate-700 leading-relaxed">{item.detail}</p>
+
+                    {/* ACTIONABLE 1-CLICK FIX OR INLINE PROMPT WHEN SPECIFIC USER DATA IS NEEDED */}
+                    {item.fixType === 'auto-fix' && (
+                      <button
+                        type="button"
+                        onClick={handleRunSmartAtsAutoFix}
+                        className="mt-1 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition"
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        {item.fixLabel || '1-Click Auto-Fix'}
+                      </button>
+                    )}
+
+                    {item.fixType === 'restore-section' && item.targetBuiltinSection && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleBuiltinSectionHidden(item.targetBuiltinSection!, false);
+                          showToast(`Restored "${getSectionLabelByKey(item.targetBuiltinSection!)}" to CV!`);
+                        }}
+                        className="mt-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {item.fixLabel || 'Restore Section'}
+                      </button>
+                    )}
+
+                    {item.fixType === 'fit-one-page' && (
+                      <button
+                        type="button"
+                        onClick={handleAutoFitOnePage}
+                        className="mt-1 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        {item.fixLabel || '1-Click Fit to 1 Page'}
+                      </button>
+                    )}
+
+                    {item.fixType === 'input-name' && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          value={quickAtsInputs.fullName || ''}
+                          onChange={(e) => setQuickAtsInputs({ ...quickAtsInputs, fullName: e.target.value })}
+                          placeholder="Enter your Full Name (e.g. Arjun Dev J)"
+                          className="flex-1 min-w-0 rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (quickAtsInputs.fullName || '').trim();
+                            if (!v) return;
+                            setCv({ ...cv, basics: { ...cv.basics, fullName: v } });
+                            showToast('Saved Full Name — ATS score updated!');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                        >
+                          {item.fixLabel || 'Save Name'}
+                        </button>
+                      </div>
+                    )}
+
+                    {item.fixType === 'input-college' && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          value={quickAtsInputs.college || ''}
+                          onChange={(e) => setQuickAtsInputs({ ...quickAtsInputs, college: e.target.value })}
+                          placeholder="e.g. NSS College of Engineering / B.Tech CSE"
+                          className="flex-1 min-w-0 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (quickAtsInputs.college || '').trim();
+                            if (!v) return;
+                            setCv({ ...cv, basics: { ...cv.basics, collegeOrTitle: v } });
+                            showToast('Saved College / Role Headline — ATS score updated!');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                        >
+                          Save (+4 pts)
+                        </button>
+                      </div>
+                    )}
+
+                    {item.fixType === 'input-email' && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          type="email"
+                          value={quickAtsInputs.email || ''}
+                          onChange={(e) => setQuickAtsInputs({ ...quickAtsInputs, email: e.target.value })}
+                          placeholder="yourname@gmail.com"
+                          className="flex-1 min-w-0 rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (quickAtsInputs.email || '').trim();
+                            if (!v) return;
+                            setCv({ ...cv, basics: { ...cv.basics, email: v } });
+                            showToast('Saved primary email — ATS score updated!');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                        >
+                          Save (+15 pts)
+                        </button>
+                      </div>
+                    )}
+
+                    {item.fixType === 'input-secondary-email' && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          type="email"
+                          value={quickAtsInputs.secEmail || ''}
+                          onChange={(e) => setQuickAtsInputs({ ...quickAtsInputs, secEmail: e.target.value })}
+                          placeholder="personal.name@gmail.com"
+                          className="flex-1 min-w-0 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (quickAtsInputs.secEmail || '').trim();
+                            if (!v) return;
+                            // Put Gmail first as primary and keep college email as secondary!
+                            setCv({
+                              ...cv,
+                              basics: {
+                                ...cv.basics,
+                                secondaryEmail: cv.basics.email,
+                                email: v,
+                              },
+                            });
+                            showToast('Added personal Gmail — ATS score updated!');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                        >
+                          Save (+5 pts)
+                        </button>
+                      </div>
+                    )}
+
+                    {item.fixType === 'input-phone' && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          type="tel"
+                          value={quickAtsInputs.phone || ''}
+                          onChange={(e) => setQuickAtsInputs({ ...quickAtsInputs, phone: e.target.value })}
+                          placeholder="+91 98765 43210"
+                          className="flex-1 min-w-0 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (quickAtsInputs.phone || '').trim();
+                            if (!v) return;
+                            setCv({ ...cv, basics: { ...cv.basics, phone: v } });
+                            showToast('Added phone number — ATS score updated!');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                        >
+                          Save (+5 pts)
+                        </button>
+                      </div>
+                    )}
+
+                    {item.fixType === 'input-github' && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          value={quickAtsInputs.github || ''}
+                          onChange={(e) => setQuickAtsInputs({ ...quickAtsInputs, github: e.target.value })}
+                          placeholder="https://github.com/yourusername"
+                          className="flex-1 min-w-0 rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (quickAtsInputs.github || '').trim();
+                            if (!v) return;
+                            const url = v.startsWith('http') ? v : v.includes('github.com') ? `https://${v}` : `https://github.com/${v}`;
+                            setCv({ ...cv, basics: { ...cv.basics, githubUrl: url } });
+                            showToast('Added GitHub URL — ATS score updated!');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                        >
+                          Save (+10 pts)
+                        </button>
+                      </div>
+                    )}
+
+                    {item.fixType === 'input-linkedin' && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          value={quickAtsInputs.linkedin || ''}
+                          onChange={(e) => setQuickAtsInputs({ ...quickAtsInputs, linkedin: e.target.value })}
+                          placeholder="https://linkedin.com/in/yourprofile"
+                          className="flex-1 min-w-0 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (quickAtsInputs.linkedin || '').trim();
+                            if (!v) return;
+                            const url = v.startsWith('http')
+                              ? v
+                              : v.includes('linkedin.com')
+                              ? `https://${v}`
+                              : `https://www.linkedin.com/in/${v}`;
+                            setCv({ ...cv, basics: { ...cv.basics, linkedinUrl: url } });
+                            showToast('Added LinkedIn URL — ATS score updated!');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                        >
+                          Save (+6 pts)
+                        </button>
+                      </div>
+                    )}
+
+                    {item.fixType === 'input-project-links' && (
+                      <div className="pt-1 space-y-2">
+                        {cv.projects
+                          .filter(
+                            (p) =>
+                              (!p.githubUrl.trim() || p.githubUrl.toLowerCase().includes('github.com/yourusername')) &&
+                              !p.liveUrl.trim()
+                          )
+                          .slice(0, 3)
+                          .map((p) => (
+                            <div key={p.id} className="flex items-center gap-1.5">
+                              <span className="text-[11px] font-semibold text-slate-700 truncate max-w-[140px]">
+                                {p.title.split(/\s+[–—-]\s+/)[0].trim()}:
+                              </span>
+                              <input
+                                value={quickAtsInputs[`proj-${p.id}`] || ''}
+                                onChange={(e) =>
+                                  setQuickAtsInputs({ ...quickAtsInputs, [`proj-${p.id}`]: e.target.value })
+                                }
+                                placeholder="GitHub or Live URL..."
+                                className="flex-1 min-w-0 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const v = (quickAtsInputs[`proj-${p.id}`] || '').trim();
+                                  if (!v) return;
+                                  const full = v.startsWith('http') ? v : `https://${v}`;
+                                  const isGh = /github\.com/i.test(full);
+                                  setCv({
+                                    ...cv,
+                                    projects: cv.projects.map((pr) =>
+                                      pr.id === p.id
+                                        ? isGh
+                                          ? { ...pr, githubUrl: full }
+                                          : { ...pr, liveUrl: full }
+                                        : pr
+                                    ),
+                                  });
+                                  showToast(`Linked "${p.title.split(/\s+[–—-]\s+/)[0].trim()}"!`);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shrink-0"
+                              >
+                                Link
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
+                    {(item.fixType === 'jump-projects' ||
+                      item.fixType === 'jump-skills' ||
+                      item.fixType === 'jump-education') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSection(
+                            item.fixType === 'jump-projects'
+                              ? 'projects'
+                              : item.fixType === 'jump-skills'
+                              ? 'skills'
+                              : 'education'
+                          );
+                          setStep('edit');
+                        }}
+                        className="mt-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                      >
+                        {item.fixLabel || 'Open Section'} →
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Hidden print sheet when printing from Step 3 (outside print:hidden main!) */}
+          {/* Offscreen live-measurable print sheet when in Step 3 (outside print:hidden main!) */}
           </main>
-          <div className="hidden print:block">
+          <div className="fixed -left-[9999px] top-0 pointer-events-none opacity-0 print:static print:left-0 print:opacity-100 print:pointer-events-auto">
             <CVPreviewSheet cv={cv} />
           </div>
+
+          {/* =====================================================================
+              STEP 3 QUICK FINAL A4 PREVIEW MODAL (Editable & Ready to Save PDF!)
+          ===================================================================== */}
+          {showStep3PreviewModal && (
+            <div className="print:hidden fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6">
+              <div className="bg-slate-100 rounded-3xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
+                <div className="px-6 py-4 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                      <Eye className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        Final A4 CV Sheet Preview
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                          ATS Score: {audit.score}/100
+                        </span>
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        You can still click any line directly on the sheet below to tweak wording before downloading!
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePrintPdf}
+                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Save PDF Now
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowStep3PreviewModal(false);
+                        setStep('edit');
+                      }}
+                      className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                    >
+                      Open Full Editor
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowStep3PreviewModal(false)}
+                      className="px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-xs font-bold text-slate-800"
+                    >
+                      Close ✕
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 overflow-auto p-6 flex justify-center bg-slate-200/70">
+                  <div className="origin-top" style={{ transform: 'scale(0.88)' }}>
+                    <CVPreviewSheet
+                      cv={cv}
+                      editable={true}
+                      onChangeCv={setCv}
+                      onSelectSection={(sec) => {
+                        handlePreviewSelectSection(sec);
+                        setShowStep3PreviewModal(false);
+                        setStep('edit');
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
 

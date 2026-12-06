@@ -11,7 +11,7 @@
   "dependencies": {
     "jszip": "^3.10.2",
     "lucide-react": "^1.87.0",
-    "next": "14.2",
+    "next": "14.2.25",
     "pdf-parse": "^1.1.1",
     "react": "^18",
     "react-dom": "^18",
@@ -23,7 +23,7 @@
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "eslint": "^8",
-    "eslint-config-next": "14.2",
+    "eslint-config-next": "14.2.25",
     "postcss": "^8",
     "tailwindcss": "^3.4.1",
     "typescript": "^5"

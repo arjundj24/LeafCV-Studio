@@ -29,6 +29,10 @@ export function cleanUrl(url: string): string {
   return `https://${trimmed}`;
 }
 
+export function isSectionHidden(cv: CVData, key: BuiltinSectionKey): boolean {
+  return Array.isArray(cv.hiddenSections) && cv.hiddenSections.includes(key);
+}
+
 const MANDATORY_BUILTIN_ORDER: BuiltinSectionKey[] = [
   'summary',
   'education',
@@ -65,8 +69,9 @@ export function ensureAllSectionsOrdered(order: SectionKey[], customSections?: C
 }
 
 export function getSectionHeading(cv: CVData, key: BuiltinSectionKey, fallback: string): string {
-  const customTitle = cv.sectionTitles?.[key]?.trim();
-  return customTitle || fallback;
+  const raw = cv.sectionTitles?.[key];
+  if (typeof raw === 'string') return raw;
+  return fallback;
 }
 
 /**
@@ -75,6 +80,15 @@ export function getSectionHeading(cv: CVData, key: BuiltinSectionKey, fallback: 
 export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
   const base = cv.customFormat || DEFAULT_CUSTOM_FORMAT;
   const withCustom = (ord: SectionKey[]) => ensureAllSectionsOrdered(ord, cv.customSections);
+
+  const optOverrides: Partial<CustomFormatConfig> = {
+    ...(base.ruleThickness ? { ruleThickness: base.ruleThickness } : {}),
+    ...(base.headerDivider !== undefined ? { headerDivider: base.headerDivider } : {}),
+    ...(base.fontSizeScale ? { fontSizeScale: base.fontSizeScale } : {}),
+    ...(base.lineSpacing ? { lineSpacing: base.lineSpacing } : {}),
+    ...(base.pageMargins ? { pageMargins: base.pageMargins } : {}),
+    ...(base.bulletStyle ? { bulletStyle: base.bulletStyle } : {}),
+  };
 
   switch (cv.template) {
     case 'campus-emblem':
@@ -94,6 +108,7 @@ export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
           'achievements',
           'competencies',
         ]),
+        ...optOverrides,
       };
     case 'jakes-ats':
       return {
@@ -104,6 +119,7 @@ export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
         sectionRule: 'thin-line',
         density: 'compact',
         sectionOrder: withCustom(['education', 'experience', 'projects', 'skills', 'achievements']),
+        ...optOverrides,
       };
     case 'iit-placement':
       return {
@@ -114,6 +130,7 @@ export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
         sectionRule: 'shaded-box',
         density: 'compact',
         sectionOrder: withCustom(['education', 'experience', 'projects', 'skills', 'achievements']),
+        ...optOverrides,
       };
     case 'deedy-twocol':
       return {
@@ -132,6 +149,7 @@ export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
           'achievements',
           'competencies',
         ]),
+        ...optOverrides,
       };
     case 'awesome-cv':
       return {
@@ -142,6 +160,7 @@ export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
         sectionRule: 'accent-bar',
         density: 'balanced',
         sectionOrder: withCustom(['summary', 'experience', 'projects', 'education', 'skills', 'achievements']),
+        ...optOverrides,
       };
     case 'custom-studio':
     default:
@@ -153,11 +172,19 @@ export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
 }
 
 export function generateLatexCode(cv: CVData, hasLogoFile: boolean): string {
-  if (cv.template === 'jakes-ats') {
+  const fmt = resolveFormatConfig(cv);
+  const hasUserStyleOverrides =
+    Boolean(cv.customFormat?.ruleThickness && cv.customFormat.ruleThickness !== 'medium') ||
+    Boolean(cv.customFormat?.headerDivider) ||
+    Boolean(cv.customFormat?.fontSizeScale && cv.customFormat.fontSizeScale !== 'normal') ||
+    Boolean(cv.customFormat?.lineSpacing && cv.customFormat.lineSpacing !== 'normal') ||
+    Boolean(cv.customFormat?.pageMargins && cv.customFormat.pageMargins !== 'standard') ||
+    Boolean(cv.customFormat?.bulletStyle && cv.customFormat.bulletStyle !== 'disc');
+
+  if (cv.template === 'jakes-ats' && !hasUserStyleOverrides) {
     return generateJakesAtsLatex(cv);
   }
 
-  const fmt = resolveFormatConfig(cv);
   if (fmt.layoutColumns === 'two-left' || fmt.layoutColumns === 'two-right') {
     return generateTwoColumnLatex(cv, fmt);
   }
@@ -245,13 +272,47 @@ function generateFlexibleSingleColumnLatex(cv: CVData, fmt: CustomFormatConfig, 
       ? '\\usepackage{charter}'
       : '\\usepackage{lmodern}';
 
-  const margin = fmt.density === 'compact' ? '0.52in' : fmt.density === 'spacious' ? '0.75in' : '0.65in';
+  const margin =
+    fmt.pageMargins === 'narrow'
+      ? '0.45in'
+      : fmt.pageMargins === 'wide'
+      ? '0.80in'
+      : fmt.density === 'compact'
+      ? '0.52in'
+      : fmt.density === 'spacious'
+      ? '0.75in'
+      : '0.65in';
 
-  let sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{2pt}{\\color{RuleGray}\\titlerule[2pt]}]`;
+  const docFontPt = fmt.fontSizeScale === 'small' ? '9pt' : fmt.fontSizeScale === 'large' ? '11pt' : '10pt';
+  const lineSpreadVal =
+    fmt.lineSpacing === 'tight'
+      ? '0.98'
+      : fmt.lineSpacing === 'relaxed'
+      ? '1.16'
+      : fmt.density === 'compact'
+      ? '1.02'
+      : fmt.density === 'spacious'
+      ? '1.14'
+      : '1.07';
+
+  const rulePt =
+    fmt.ruleThickness === 'thin'
+      ? '0.7pt'
+      : fmt.ruleThickness === 'thick'
+      ? '2.6pt'
+      : fmt.sectionRule === 'thin-line'
+      ? '0.9pt'
+      : '1.8pt';
+
+  let sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{2pt}{\\color{RuleGray}\\titlerule[${rulePt}]}]`;
   if (fmt.sectionRule === 'thin-line') {
-    sectionTitleFormat = `\\titleformat{\\section}{\\large\\scshape\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{1pt}{\\color{AccentColor}\\titlerule[0.8pt]}]`;
+    sectionTitleFormat = `\\titleformat{\\section}{\\large\\scshape\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{1pt}{\\color{AccentColor}\\titlerule[${rulePt}]}]`;
+  } else if (fmt.sectionRule === 'double-line') {
+    sectionTitleFormat = `\\titleformat{\\section}{\\large\\scshape\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{1pt}{\\color{AccentColor}\\titlerule[0.8pt]}\\vspace{1.6pt}{\\color{AccentColor}\\titlerule[0.8pt]}]`;
+  } else if (fmt.sectionRule === 'dashed-line') {
+    sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{2pt}{\\color{AccentColor}\\titlerule*[0.5pc]{\\textbf{.}}}]`;
   } else if (fmt.sectionRule === 'accent-bar') {
-    sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{2pt}{\\color{AccentColor}\\titlerule[1.8pt]}]`;
+    sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{2pt}{\\color{AccentColor}\\titlerule[${rulePt}]}]`;
   } else if (fmt.sectionRule === 'shaded-box') {
     sectionTitleFormat = `\\titleformat{\\section}{\\normalsize\\bfseries\\color{AccentColor}}{}{0em}{\\colorbox{ShadeBg}}[\\vspace{-2pt}]`;
   } else if (fmt.sectionRule === 'none') {
@@ -298,12 +359,13 @@ function generateFlexibleSingleColumnLatex(cv: CVData, fmt: CustomFormatConfig, 
   }
 
   const sectionMap: Record<string, string> = {
-    summary: b.summary.trim()
-      ? `\\section*{${escapeLatex(getSectionHeading(cv, 'summary', 'Summary'))}}\n{\\small ${escapeLatex(b.summary)}\n}`
-      : '',
+    summary:
+      !isSectionHidden(cv, 'summary') && b.summary.trim()
+        ? `\\section*{${escapeLatex(getSectionHeading(cv, 'summary', 'Summary'))}}\n{\\small ${escapeLatex(b.summary)}\n}`
+        : '',
 
     education:
-      cv.education.length > 0
+      !isSectionHidden(cv, 'education') && cv.education.length > 0
         ? isIITBoxed
           ? `\\section*{${escapeLatex(getSectionHeading(cv, 'education', 'Academic Qualifications'))}}
 {\\small
@@ -348,7 +410,7 @@ ${cv.education
         : '',
 
     experience:
-      cv.experience.length > 0
+      !isSectionHidden(cv, 'experience') && cv.experience.length > 0
         ? `\\section*{${escapeLatex(getSectionHeading(cv, 'experience', 'Experience'))}}\n` +
           cv.experience
             .map((ex) => {
@@ -372,7 +434,7 @@ ${cv.education
         : '',
 
     projects:
-      cv.projects.length > 0
+      !isSectionHidden(cv, 'projects') && cv.projects.length > 0
         ? `\\section*{${escapeLatex(getSectionHeading(cv, 'projects', 'Projects'))}}\n` +
           cv.projects
             .map((p) => {
@@ -401,7 +463,7 @@ ${cv.education
         : '',
 
     skills:
-      cv.skills.length > 0
+      !isSectionHidden(cv, 'skills') && cv.skills.length > 0
         ? `\\section*{${escapeLatex(getSectionHeading(cv, 'skills', 'Technical Skills'))}}
 {\\small
 \\begin{tabularx}{\\textwidth}{@{} l X @{}}
@@ -411,7 +473,7 @@ ${cv.skills.map((s) => `  \\textbf{${escapeLatex(s.category)}:} & ${escapeLatex(
         : '',
 
     achievements:
-      cv.achievements.length > 0
+      !isSectionHidden(cv, 'achievements') && cv.achievements.length > 0
         ? `\\section*{${escapeLatex(getSectionHeading(cv, 'achievements', 'Achievements & Leadership'))}}\n` +
           cv.achievements
             .map((a) => {
@@ -433,17 +495,19 @@ ${cv.skills.map((s) => `  \\textbf{${escapeLatex(s.category)}:} & ${escapeLatex(
             .join('\n')
         : '',
 
-    competencies: cv.softSkills.trim()
-      ? `\\section*{${escapeLatex(getSectionHeading(cv, 'competencies', 'Core Competencies'))}}\n{\\small ${escapeLatex(
-          cv.softSkills
-        )}\n}`
-      : '',
+    competencies:
+      !isSectionHidden(cv, 'competencies') && cv.softSkills.trim()
+        ? `\\section*{${escapeLatex(getSectionHeading(cv, 'competencies', 'Core Competencies'))}}\n{\\small ${escapeLatex(
+            cv.softSkills
+          )}\n}`
+        : '',
 
-    currentFocus: cv.currentFocus.trim()
-      ? `\\section*{${escapeLatex(getSectionHeading(cv, 'currentFocus', 'Current Focus'))}}\n{\\small ${escapeLatex(
-          cv.currentFocus
-        )}\n}`
-      : '',
+    currentFocus:
+      !isSectionHidden(cv, 'currentFocus') && cv.currentFocus.trim()
+        ? `\\section*{${escapeLatex(getSectionHeading(cv, 'currentFocus', 'Current Focus'))}}\n{\\small ${escapeLatex(
+            cv.currentFocus
+          )}\n}`
+        : '',
   };
 
   for (const cs of cv.customSections || []) {
@@ -455,12 +519,21 @@ ${cv.skills.map((s) => `  \\textbf{${escapeLatex(s.category)}:} & ${escapeLatex(
     .filter(Boolean)
     .join('\n\n');
 
+  const bulletLatexLabel =
+    fmt.bulletStyle === 'dash'
+      ? '\\textendash'
+      : fmt.bulletStyle === 'arrow'
+      ? '$\\triangleright$'
+      : fmt.bulletStyle === 'square'
+      ? '\\rule[0.3ex]{0.5ex}{0.5ex}'
+      : '\\textbullet';
+
   return `% =============================================================================
 % Generated by LeafCV — Universal Overleaf LaTeX Studio
 % Format Mode: ${cv.template.toUpperCase()} (100% ATS-Parseable Pure LaTeX)
 % =============================================================================
 
-\\documentclass[10pt, a4paper]{article}
+\\documentclass[${docFontPt}, a4paper]{article}
 
 \\usepackage[utf8]{inputenc}
 \\usepackage[T1]{fontenc}
@@ -482,7 +555,8 @@ ${fontPkg}
 
 \\color{TextDark}
 \\setlength{\\parindent}{0pt}
-\\linespread{${fmt.density === 'compact' ? '1.02' : fmt.density === 'spacious' ? '1.14' : '1.07'}}
+\\linespread{${lineSpreadVal}}
+\\setlist[itemize]{label=${bulletLatexLabel}}
 
 \\pagestyle{fancy}
 \\fancyhf{}
@@ -512,7 +586,7 @@ ${sectionTitleFormat}
 
 \\begin{document}
 
-${headerTex}
+${headerTex}${fmt.headerDivider ? '\n\\vspace{6pt}{\\color{RuleGray}\\hrule height 1.2pt}\\vspace{2pt}' : ''}
 
 \\vspace{4pt}
 
@@ -598,7 +672,7 @@ ${cv.skills
   .join('\n')}
 
 ${
-  cv.softSkills.trim()
+  !isSectionHidden(cv, 'competencies') && cv.softSkills.trim()
     ? `\\section*{${escapeLatex(getSectionHeading(cv, 'competencies', 'Competencies'))}}\n{\\footnotesize ${escapeLatex(
         cv.softSkills
       )}}\\\\[6pt]`
@@ -676,7 +750,7 @@ ${
     : ''
 }
 ${
-  cv.currentFocus.trim()
+  !isSectionHidden(cv, 'currentFocus') && cv.currentFocus.trim()
     ? `\\section*{${escapeLatex(
         getSectionHeading(cv, 'currentFocus', 'Current Focus')
       )}}\n{\\footnotesize ${escapeLatex(cv.currentFocus)}}\n`
@@ -948,14 +1022,14 @@ ${
     : ''
 }
 ${
-  cv.softSkills.trim()
+  !isSectionHidden(cv, 'competencies') && cv.softSkills.trim()
     ? `\\section{${escapeLatex(getSectionHeading(cv, 'competencies', 'Core Competencies'))}}\n \\begin{itemize}[leftmargin=0.15in, label={}]\n    \\small{\\item{${escapeLatex(
         cv.softSkills
       )}}}\n \\end{itemize}\n`
     : ''
 }
 ${
-  cv.currentFocus.trim()
+  !isSectionHidden(cv, 'currentFocus') && cv.currentFocus.trim()
     ? `\\section{${escapeLatex(getSectionHeading(cv, 'currentFocus', 'Current Focus'))}}\n \\begin{itemize}[leftmargin=0.15in, label={}]\n    \\small{\\item{${escapeLatex(
         cv.currentFocus
       )}}}\n \\end{itemize}\n`

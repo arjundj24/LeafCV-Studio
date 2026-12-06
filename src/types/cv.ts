@@ -24,7 +24,13 @@ export interface CustomFormatConfig {
   headerAlign: 'left' | 'center' | 'split-logo';
   fontFamily: 'sans' | 'serif' | 'charter';
   accentColor: string; // Hex e.g. '#1A3688', '#0F766E', '#DC2626', '#000000'
-  sectionRule: 'thick-gray' | 'thin-line' | 'accent-bar' | 'shaded-box' | 'none';
+  sectionRule: 'thick-gray' | 'thin-line' | 'double-line' | 'dashed-line' | 'accent-bar' | 'shaded-box' | 'none';
+  ruleThickness?: 'thin' | 'medium' | 'thick';
+  headerDivider?: boolean; // Optional horizontal rule directly below header block
+  fontSizeScale?: 'small' | 'normal' | 'large'; // 9pt / 10pt / 11pt fine-tuning
+  lineSpacing?: 'tight' | 'normal' | 'relaxed'; // 1.25 / 1.45 / 1.65 line height
+  pageMargins?: 'narrow' | 'standard' | 'wide'; // 0.45in / 0.62in / 0.8in margins
+  bulletStyle?: 'disc' | 'dash' | 'arrow' | 'square'; // • / – / ▸ / ▪
   density: 'compact' | 'balanced' | 'spacious';
   sectionOrder: SectionKey[];
   importedCustomTex?: string;
@@ -109,6 +115,7 @@ export interface CVData {
   template: TemplateId;
   customFormat?: CustomFormatConfig;
   sectionTitles?: Partial<Record<BuiltinSectionKey, string>>; // Optional custom header rename for built-in sections too!
+  hiddenSections?: BuiltinSectionKey[]; // Any built-in section (Summary, Competencies, Current Focus, etc.) the user chose to remove/hide from CV!
   basics: {
     fullName: string;
     collegeOrTitle: string;
@@ -142,7 +149,25 @@ export interface AuditIssue {
   category: 'ATS' | 'GitHub' | 'Impact' | 'Formatting' | 'Links';
   title: string;
   detail: string;
-  fixAction?: string;
+  pointsLost?: number;
+  targetBuiltinSection?: BuiltinSectionKey;
+  fixType?:
+    | 'auto-fix' // Can be fixed 100% automatically in 1 click using existing CV data!
+    | 'input-name'
+    | 'input-college'
+    | 'input-email'
+    | 'input-secondary-email'
+    | 'input-phone'
+    | 'input-github'
+    | 'input-linkedin'
+    | 'input-summary'
+    | 'input-project-links'
+    | 'restore-section'
+    | 'fit-one-page'
+    | 'jump-projects'
+    | 'jump-skills'
+    | 'jump-education';
+  fixLabel?: string;
 }
 
 export interface GitHubImportedRepo {

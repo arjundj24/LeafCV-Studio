@@ -2,10 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
+#cv-print-sheet,
+#cv-print-sheet * {
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+
 @media print {
   @page {
     size: A4;
-    margin: 12mm 0 12mm 0;
+    margin: 5mm 0 5mm 0;
   }
 
   @page :first {
@@ -15,6 +21,8 @@
   body {
     background: #ffffff !important;
     color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   #cv-print-sheet {

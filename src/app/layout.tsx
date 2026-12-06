@@ -14,7 +14,6 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: 'LeafCV — Overleaf LaTeX Resume Studio & ATS Auditor',
   description:
     'Build 100% ATS-friendly Overleaf LaTeX resumes without writing LaTeX syntax. Auto-import GitHub projects, audit recruiter flaws, polish bullets with AI, and export Overleaf .ZIP in one click.',
 };

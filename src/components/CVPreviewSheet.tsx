@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { BuiltinSectionKey, CustomFormatConfig, CustomSection, CVData } from '@/types/cv';
-import { cleanUrl, getSectionHeading, resolveFormatConfig } from '@/lib/latexGenerator';
+import { cleanUrl, getSectionHeading, isSectionHidden, resolveFormatConfig } from '@/lib/latexGenerator';
 
 export type PreviewFocusSection =
   | 'basics'
@@ -59,7 +59,7 @@ function InlineEditable({
   if (!editable || !onChange) {
     const StaticTag = tag as keyof JSX.IntrinsicElements;
     return (
-      <StaticTag className={className} style={style}>
+      <StaticTag className={`${className} whitespace-pre-line`} style={style}>
         {value}
       </StaticTag>
     );
@@ -91,7 +91,7 @@ function InlineEditable({
           e.currentTarget.blur();
         }
       }}
-      className={`${className} outline-none rounded-[3px] transition-colors hover:bg-emerald-500/10 focus:bg-emerald-500/15 focus:ring-1 focus:ring-emerald-500/50 cursor-text empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 print:hover:bg-transparent print:focus:bg-transparent print:focus:ring-0`}
+      className={`${className} whitespace-pre-line outline-none rounded-[3px] transition-colors hover:bg-emerald-500/10 focus:bg-emerald-500/15 focus:ring-1 focus:ring-emerald-500/50 cursor-text empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 print:hover:bg-transparent print:focus:bg-transparent print:focus:ring-0`}
       style={style}
     />
   );
@@ -152,14 +152,61 @@ function FlexibleSingleColumnPreview({
   const isIITBoxed = cv.template === 'iit-placement' || fmt.sectionRule === 'shaded-box';
 
   const fontClass = fmt.fontFamily === 'serif' || fmt.fontFamily === 'charter' ? 'font-serif' : 'font-sans';
-  const padClass =
-    fmt.density === 'compact'
-      ? 'p-[34px_42px] text-[12px] leading-[1.38]'
-      : fmt.density === 'spacious'
-      ? 'p-[54px_60px] text-[13.2px] leading-[1.58]'
-      : 'p-[44px_50px] text-[12.6px] leading-[1.48]';
 
-  const sectionGap = fmt.density === 'compact' ? 'mt-2.5' : fmt.density === 'spacious' ? 'mt-5' : 'mt-4';
+  const padMargin =
+    fmt.pageMargins === 'narrow'
+      ? 'p-[11px_22px]'
+      : fmt.pageMargins === 'wide'
+      ? 'p-[52px_60px]'
+      : fmt.density === 'compact'
+      ? 'p-[28px_36px]'
+      : fmt.density === 'spacious'
+      ? 'p-[50px_56px]'
+      : 'p-[40px_48px]';
+
+  const fontSizeClass =
+    fmt.fontSizeScale === 'small'
+      ? 'text-[9.9px]'
+      : fmt.fontSizeScale === 'large'
+      ? 'text-[13.4px]'
+      : fmt.density === 'compact'
+      ? 'text-[11.8px]'
+      : fmt.density === 'spacious'
+      ? 'text-[13px]'
+      : 'text-[12.4px]';
+
+  const lineSpacingClass =
+    fmt.lineSpacing === 'tight'
+      ? 'leading-[1.15]'
+      : fmt.lineSpacing === 'relaxed'
+      ? 'leading-[1.60]'
+      : fmt.density === 'compact'
+      ? 'leading-[1.34]'
+      : fmt.density === 'spacious'
+      ? 'leading-[1.54]'
+      : 'leading-[1.44]';
+
+  const padClass = `${padMargin} ${fontSizeClass} ${lineSpacingClass}`;
+
+  const sectionGap =
+    fmt.lineSpacing === 'tight' && fmt.density === 'compact'
+      ? 'mt-1'
+      : fmt.density === 'compact'
+      ? 'mt-2.5'
+      : fmt.density === 'spacious'
+      ? 'mt-5'
+      : 'mt-3.5';
+
+  const listMarkerClass =
+    fmt.bulletStyle === 'dash'
+      ? "list-none pl-4 [&>li]:relative [&>li]:before:content-['–'] [&>li]:before:absolute [&>li]:before:-left-3.5 [&>li]:before:text-slate-600"
+      : fmt.bulletStyle === 'arrow'
+      ? "list-none pl-4 [&>li]:relative [&>li]:before:content-['▸'] [&>li]:before:absolute [&>li]:before:-left-3.5 [&>li]:before:text-slate-600"
+      : fmt.bulletStyle === 'square'
+      ? 'list-[square] pl-5'
+      : 'list-disc pl-5';
+
+  const rulePx = fmt.ruleThickness === 'thin' ? 1 : fmt.ruleThickness === 'thick' ? 3 : 2;
 
   const sectionWrapClass = (secId: PreviewFocusSection) =>
     editable
@@ -175,6 +222,14 @@ function FlexibleSingleColumnPreview({
       ...prev,
       sectionTitles: { ...(prev.sectionTitles || {}), [key]: nextTitle },
     }));
+  };
+
+  const hideBuiltinSection = (key: BuiltinSectionKey) => {
+    onChangeCv?.((prev) => {
+      const cur = new Set(prev.hiddenSections || []);
+      cur.add(key);
+      return { ...prev, hiddenSections: Array.from(cur) };
+    });
   };
 
   const allLinks: Array<{ label: string; url: string }> = [];
@@ -275,12 +330,16 @@ function FlexibleSingleColumnPreview({
               ))}
             </div>
           )}
+          {fmt.headerDivider && (
+            <div style={{ borderBottomWidth: `${rulePx}px`, borderBottomStyle: 'solid', borderBottomColor: accent }} className="w-full mt-2.5" />
+          )}
         </div>
       );
     }
 
     return (
-      <div onClick={focusBasics} className={`flex items-center justify-between gap-6 mb-3 ${sectionWrapClass('basics')}`}>
+      <div>
+        <div onClick={focusBasics} className={`flex items-center justify-between gap-6 ${fmt.headerDivider ? 'mb-2' : 'mb-3'} ${sectionWrapClass('basics')}`}>
         <div className="flex-1">
           <InlineEditable
             tag="h1"
@@ -384,6 +443,13 @@ function FlexibleSingleColumnPreview({
             <img src={b.logoDataUrl} alt="Institution Emblem" className="w-[110px] h-[110px] object-contain" />
           </div>
         )}
+        </div>
+        {fmt.headerDivider && (
+          <div
+            style={{ borderBottomWidth: `${rulePx}px`, borderBottomStyle: 'solid', borderBottomColor: '#BBBBBB' }}
+            className="w-full mb-3"
+          />
+        )}
       </div>
     );
   };
@@ -393,20 +459,38 @@ function FlexibleSingleColumnPreview({
     onRename?: (next: string) => void,
     focusSec?: PreviewFocusSection,
     onQuickAdd?: () => void,
-    quickAddLabel?: string
+    quickAddLabel?: string,
+    onRemoveSection?: () => void
   ) => {
-    const quickAddBtn =
-      editable && onQuickAdd ? (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onQuickAdd();
-          }}
-          className="print:hidden opacity-0 group-hover/sec:opacity-100 focus:opacity-100 ml-2 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-sans font-semibold normal-case tracking-normal transition shadow-sm"
-        >
-          + {quickAddLabel || 'Add'}
-        </button>
+    const actionBtns =
+      editable && (onQuickAdd || onRemoveSection) ? (
+        <div className="print:hidden opacity-0 group-hover/sec:opacity-100 focus-within:opacity-100 ml-2 flex items-center gap-1 shrink-0">
+          {onQuickAdd && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickAdd();
+              }}
+              className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-sans font-semibold normal-case tracking-normal transition shadow-sm"
+            >
+              + {quickAddLabel || 'Add'}
+            </button>
+          )}
+          {onRemoveSection && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveSection();
+              }}
+              title="Remove / hide this section from CV"
+              className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 hover:border-rose-600 text-[10px] font-sans font-semibold normal-case tracking-normal transition shadow-sm"
+            >
+              ✕ Remove Section
+            </button>
+          )}
+        </div>
       ) : null;
 
     const titleEl = (
@@ -421,24 +505,67 @@ function FlexibleSingleColumnPreview({
     if (fmt.sectionRule === 'shaded-box') {
       return (
         <div
-          style={{ backgroundColor: `${accent}14`, borderLeft: `4px solid ${accent}` }}
+          style={{
+            backgroundColor: `${accent}14`,
+            borderLeftWidth: '4px',
+            borderLeftStyle: 'solid',
+            borderLeftColor: accent,
+            borderBottomWidth: '1px',
+            borderBottomStyle: 'solid',
+            borderBottomColor: `${accent}40`,
+          }}
           className="px-2.5 py-1 mb-2 uppercase tracking-wider text-[12px] font-bold flex items-center justify-between"
         >
           <span style={{ color: accent }}>{titleEl}</span>
-          {quickAddBtn}
+          {actionBtns}
         </div>
       );
     }
     if (fmt.sectionRule === 'thin-line') {
       return (
         <div className="mb-1.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between pb-0.5">
             <h2 style={{ color: accent }} className="text-[13.5px] uppercase tracking-wider font-semibold">
               {titleEl}
             </h2>
-            {quickAddBtn}
+            {actionBtns}
           </div>
-          <div style={{ backgroundColor: accent }} className="h-[1px] w-full" />
+          <div
+            style={{ borderBottomWidth: `${rulePx}px`, borderBottomStyle: 'solid', borderBottomColor: accent }}
+            className="w-full"
+          />
+        </div>
+      );
+    }
+    if (fmt.sectionRule === 'double-line') {
+      return (
+        <div className="mb-1.5">
+          <div className="flex items-center justify-between pb-0.5">
+            <h2 style={{ color: accent }} className="text-[13.5px] uppercase tracking-wider font-semibold">
+              {titleEl}
+            </h2>
+            {actionBtns}
+          </div>
+          <div
+            style={{ borderBottomWidth: '4px', borderBottomStyle: 'double', borderBottomColor: accent }}
+            className="w-full"
+          />
+        </div>
+      );
+    }
+    if (fmt.sectionRule === 'dashed-line') {
+      return (
+        <div className="mb-1.5">
+          <div className="flex items-center justify-between pb-0.5">
+            <h2 style={{ color: accent }} className="text-[14px] font-bold tracking-wide">
+              {titleEl}
+            </h2>
+            {actionBtns}
+          </div>
+          <div
+            style={{ borderBottomWidth: `${rulePx}px`, borderBottomStyle: 'dashed', borderBottomColor: accent }}
+            className="w-full"
+          />
         </div>
       );
     }
@@ -448,8 +575,11 @@ function FlexibleSingleColumnPreview({
           <h2 style={{ color: accent }} className="text-[15px] font-bold shrink-0">
             {titleEl}
           </h2>
-          <div style={{ backgroundColor: accent }} className="h-[2px] flex-1 opacity-75" />
-          {quickAddBtn}
+          <div
+            style={{ borderBottomWidth: `${rulePx}px`, borderBottomStyle: 'solid', borderBottomColor: accent }}
+            className="flex-1 opacity-85"
+          />
+          {actionBtns}
         </div>
       );
     }
@@ -459,17 +589,22 @@ function FlexibleSingleColumnPreview({
           <h2 style={{ color: accent }} className="text-[15px] font-bold uppercase tracking-wide">
             {titleEl}
           </h2>
-          {quickAddBtn}
+          {actionBtns}
         </div>
       );
     }
+    // Default 'thick-gray' (Campus Bar): use real CSS border-bottom so it ALWAYS prints in every browser even if "Background graphics" is unchecked!
+    const thickPx = fmt.ruleThickness === 'thin' ? '1.5px' : fmt.ruleThickness === 'thick' ? '3.5px' : '2.5px';
     return (
       <div className="mb-2">
         <div className="flex items-center justify-between">
           <h2 className="text-[15.2px] font-normal text-[#141414] pb-0.5">{titleEl}</h2>
-          {quickAddBtn}
+          {actionBtns}
         </div>
-        <div className="h-[2.6px] bg-[#CCCCCC] w-full" />
+        <div
+          style={{ borderBottomWidth: thickPx, borderBottomStyle: 'solid', borderBottomColor: '#BEBEBE' }}
+          className="w-full"
+        />
       </div>
     );
   };
@@ -514,7 +649,12 @@ function FlexibleSingleColumnPreview({
                 },
               ],
             })),
-          'Add Entry'
+          'Add Entry',
+          () =>
+            onChangeCv?.((prev) => ({
+              ...prev,
+              customSections: (prev.customSections || []).filter((s) => s.id !== cs.id),
+            }))
         )}
         <div className="space-y-2.5">
           {valid.map((it) => (
@@ -601,10 +741,10 @@ function FlexibleSingleColumnPreview({
                 />
               )}
               {(it.bullets.some((bl) => bl.trim()) || editable) && (
-                <ul className="list-disc pl-5 mt-0.5 space-y-0.5">
+                <ul className={`${listMarkerClass} mt-0.5 space-y-0.5`}>
                   {it.bullets.map((bl, idx) =>
                     !editable && !bl.trim() ? null : (
-                      <li key={idx}>
+                      <li key={idx} className="group/bullet relative">
                         <InlineEditable
                           tag="div"
                           editable={editable}
@@ -622,6 +762,24 @@ function FlexibleSingleColumnPreview({
                             }))
                           }
                         />
+                        {editable && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              updateCs((s) => ({
+                                ...s,
+                                items: s.items.map((x) =>
+                                  x.id === it.id ? { ...x, bullets: x.bullets.filter((_, i) => i !== idx) } : x
+                                ),
+                              }));
+                            }}
+                            title="Delete this line"
+                            className="print:hidden opacity-0 group-hover/bullet:opacity-100 absolute -right-4 top-0 text-[10px] text-rose-500 hover:text-rose-700 font-bold px-1"
+                          >
+                            ✕
+                          </button>
+                        )}
                       </li>
                     )
                   )}
@@ -636,16 +794,21 @@ function FlexibleSingleColumnPreview({
 
   const sectionNodes: Record<string, React.ReactNode> = {
     summary:
-      b.summary.trim() || editable ? (
+      !isSectionHidden(cv, 'summary') && (b.summary.trim() || editable) ? (
         <section
           key="summary"
           onClick={() => onSelectSection?.('basics')}
-          className={`${sectionGap} ${sectionWrapClass('basics')}`}
+          className={`${sectionGap} ${sectionWrapClass('basics')} ${
+            !b.summary.trim() ? 'print:hidden opacity-75 hover:opacity-100' : ''
+          }`}
         >
           {renderSectionHeading(
             getSectionHeading(cv, 'summary', 'Summary'),
             (v) => renameBuiltinTitle('summary', v),
-            'basics'
+            'basics',
+            undefined,
+            undefined,
+            () => hideBuiltinSection('summary')
           )}
           <InlineEditable
             tag="p"
@@ -660,7 +823,7 @@ function FlexibleSingleColumnPreview({
       ) : null,
 
     education:
-      cv.education.length > 0 ? (
+      !isSectionHidden(cv, 'education') && cv.education.length > 0 ? (
         <section
           key="education"
           onClick={() => onSelectSection?.('education')}
@@ -685,7 +848,8 @@ function FlexibleSingleColumnPreview({
                   },
                 ],
               })),
-            'Add Education'
+            'Add Education',
+            () => hideBuiltinSection('education')
           )}
           {isIITBoxed ? (
             <div className="space-y-1.5">
@@ -816,10 +980,10 @@ function FlexibleSingleColumnPreview({
                     </span>
                   </div>
                   {(edu.details || []).some((d) => d.trim()) && (
-                    <ul className="list-disc pl-5 mt-0.5 space-y-0.5 text-[11.8px] text-[#333]">
+                    <ul className={`${listMarkerClass} mt-0.5 space-y-0.5 text-[11.8px] text-[#333]`}>
                       {(edu.details || []).map((d, idx) =>
                         !editable && !d.trim() ? null : (
-                          <li key={idx}>
+                          <li key={idx} className="group/bullet relative">
                             <InlineEditable
                               tag="div"
                               editable={editable}
@@ -836,6 +1000,26 @@ function FlexibleSingleColumnPreview({
                                 }))
                               }
                             />
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onChangeCv?.((p) => ({
+                                    ...p,
+                                    education: p.education.map((x) =>
+                                      x.id === edu.id
+                                        ? { ...x, details: (x.details || []).filter((_, i) => i !== idx) }
+                                        : x
+                                    ),
+                                  }));
+                                }}
+                                title="Delete this line"
+                                className="print:hidden opacity-0 group-hover/bullet:opacity-100 absolute -right-4 top-0 text-[10px] text-rose-500 hover:text-rose-700 font-bold px-1"
+                              >
+                                ✕
+                              </button>
+                            )}
                           </li>
                         )
                       )}
@@ -849,7 +1033,7 @@ function FlexibleSingleColumnPreview({
       ) : null,
 
     experience:
-      cv.experience.length > 0 ? (
+      !isSectionHidden(cv, 'experience') && cv.experience.length > 0 ? (
         <section
           key="experience"
           onClick={() => onSelectSection?.('experience')}
@@ -874,7 +1058,8 @@ function FlexibleSingleColumnPreview({
                   },
                 ],
               })),
-            'Add Role'
+            'Add Role',
+            () => hideBuiltinSection('experience')
           )}
           <div className="space-y-2.5">
             {cv.experience.map((ex) => (
@@ -922,10 +1107,10 @@ function FlexibleSingleColumnPreview({
                     className="text-[11.5px] text-[#444] shrink-0"
                   />
                 </div>
-                <ul className="list-disc pl-5 mt-0.5 space-y-0.5">
+                <ul className={`${listMarkerClass} mt-0.5 space-y-0.5`}>
                   {ex.bullets.map((bl, idx) =>
                     !editable && !bl.trim() ? null : (
-                      <li key={idx}>
+                      <li key={idx} className="group/bullet relative">
                         <InlineEditable
                           tag="div"
                           editable={editable}
@@ -941,6 +1126,47 @@ function FlexibleSingleColumnPreview({
                             }))
                           }
                         />
+                        {editable && (
+                          <div className="print:hidden opacity-0 group-hover/bullet:opacity-100 absolute -right-12 top-0 flex items-center gap-0.5 bg-white/95 border border-slate-200 rounded px-1 shadow-sm">
+                            {idx > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onChangeCv?.((p) => ({
+                                    ...p,
+                                    experience: p.experience.map((x) => {
+                                      if (x.id !== ex.id) return x;
+                                      const arr = [...x.bullets];
+                                      [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+                                      return { ...x, bullets: arr };
+                                    }),
+                                  }));
+                                }}
+                                title="Move line up"
+                                className="text-[10px] text-slate-500 hover:text-emerald-700 px-0.5"
+                              >
+                                ↑
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChangeCv?.((p) => ({
+                                  ...p,
+                                  experience: p.experience.map((x) =>
+                                    x.id === ex.id ? { ...x, bullets: x.bullets.filter((_, i) => i !== idx) } : x
+                                  ),
+                                }));
+                              }}
+                              title="Delete line"
+                              className="text-[10px] text-rose-500 hover:text-rose-700 font-bold px-0.5"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        )}
                       </li>
                     )
                   )}
@@ -952,7 +1178,7 @@ function FlexibleSingleColumnPreview({
       ) : null,
 
     projects:
-      cv.projects.length > 0 ? (
+      !isSectionHidden(cv, 'projects') && cv.projects.length > 0 ? (
         <section
           key="projects"
           onClick={() => onSelectSection?.('projects')}
@@ -977,7 +1203,8 @@ function FlexibleSingleColumnPreview({
                   },
                 ],
               })),
-            'Add Project'
+            'Add Project',
+            () => hideBuiltinSection('projects')
           )}
           <div className="space-y-2.5">
             {cv.projects.map((p) => {
@@ -1058,10 +1285,10 @@ function FlexibleSingleColumnPreview({
                       )}
                     </div>
                   </div>
-                  <ul className="list-disc pl-5 mt-0.5 space-y-0.5">
+                  <ul className={`${listMarkerClass} mt-0.5 space-y-0.5`}>
                     {p.bullets.map((bl, idx) =>
                       !editable && !bl.trim() ? null : (
-                        <li key={idx}>
+                        <li key={idx} className="group/bullet relative">
                           <InlineEditable
                             tag="div"
                             editable={editable}
@@ -1079,6 +1306,68 @@ function FlexibleSingleColumnPreview({
                               }))
                             }
                           />
+                          {editable && (
+                            <div className="print:hidden opacity-0 group-hover/bullet:opacity-100 absolute -right-14 top-0 flex items-center gap-0.5 bg-white/95 border border-slate-200 rounded px-1 shadow-sm">
+                              {idx > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onChangeCv?.((prev) => ({
+                                      ...prev,
+                                      projects: prev.projects.map((x) => {
+                                        if (x.id !== p.id) return x;
+                                        const arr = [...x.bullets];
+                                        [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+                                        return { ...x, bullets: arr };
+                                      }),
+                                    }));
+                                  }}
+                                  title="Move line up"
+                                  className="text-[10px] text-slate-500 hover:text-emerald-700 px-0.5"
+                                >
+                                  ↑
+                                </button>
+                              )}
+                              {idx < p.bullets.length - 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onChangeCv?.((prev) => ({
+                                      ...prev,
+                                      projects: prev.projects.map((x) => {
+                                        if (x.id !== p.id) return x;
+                                        const arr = [...x.bullets];
+                                        [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+                                        return { ...x, bullets: arr };
+                                      }),
+                                    }));
+                                  }}
+                                  title="Move line down"
+                                  className="text-[10px] text-slate-500 hover:text-emerald-700 px-0.5"
+                                >
+                                  ↓
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onChangeCv?.((prev) => ({
+                                    ...prev,
+                                    projects: prev.projects.map((x) =>
+                                      x.id === p.id ? { ...x, bullets: x.bullets.filter((_, i) => i !== idx) } : x
+                                    ),
+                                  }));
+                                }}
+                                title="Delete line"
+                                className="text-[10px] text-rose-500 hover:text-rose-700 font-bold px-0.5"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          )}
                         </li>
                       )
                     )}
@@ -1091,7 +1380,7 @@ function FlexibleSingleColumnPreview({
       ) : null,
 
     skills:
-      cv.skills.length > 0 ? (
+      !isSectionHidden(cv, 'skills') && cv.skills.length > 0 ? (
         <section
           key="skills"
           onClick={() => onSelectSection?.('skills')}
@@ -1106,7 +1395,8 @@ function FlexibleSingleColumnPreview({
                 ...p,
                 skills: [...p.skills, { id: `sk-${Date.now()}`, category: 'New Category', items: 'Skill 1, Skill 2' }],
               })),
-            'Add Row'
+            'Add Row',
+            () => hideBuiltinSection('skills')
           )}
           <div className="space-y-1">
             {cv.skills.map((s) => (
@@ -1143,7 +1433,7 @@ function FlexibleSingleColumnPreview({
       ) : null,
 
     achievements:
-      cv.achievements.length > 0 ? (
+      !isSectionHidden(cv, 'achievements') && cv.achievements.length > 0 ? (
         <section
           key="achievements"
           onClick={() => onSelectSection?.('achievements')}
@@ -1165,7 +1455,8 @@ function FlexibleSingleColumnPreview({
                   },
                 ],
               })),
-            'Add Achievement'
+            'Add Achievement',
+            () => hideBuiltinSection('achievements')
           )}
           <div className="space-y-2">
             {cv.achievements.map((a) => (
@@ -1263,7 +1554,7 @@ function FlexibleSingleColumnPreview({
       ) : null,
 
     competencies:
-      cv.softSkills.trim() || editable ? (
+      !isSectionHidden(cv, 'competencies') && (cv.softSkills.trim() || editable) ? (
         <section
           key="competencies"
           onClick={() => onSelectSection?.('competencies')}
@@ -1274,7 +1565,10 @@ function FlexibleSingleColumnPreview({
           {renderSectionHeading(
             getSectionHeading(cv, 'competencies', 'Core Competencies'),
             (v) => renameBuiltinTitle('competencies', v),
-            'competencies'
+            'competencies',
+            undefined,
+            undefined,
+            () => hideBuiltinSection('competencies')
           )}
           <InlineEditable
             tag="p"
@@ -1289,7 +1583,7 @@ function FlexibleSingleColumnPreview({
       ) : null,
 
     currentFocus:
-      cv.currentFocus.trim() || editable ? (
+      !isSectionHidden(cv, 'currentFocus') && (cv.currentFocus.trim() || editable) ? (
         <section
           key="currentFocus"
           onClick={() => onSelectSection?.('currentFocus')}
@@ -1300,7 +1594,10 @@ function FlexibleSingleColumnPreview({
           {renderSectionHeading(
             getSectionHeading(cv, 'currentFocus', 'Current Focus'),
             (v) => renameBuiltinTitle('currentFocus', v),
-            'currentFocus'
+            'currentFocus',
+            undefined,
+            undefined,
+            () => hideBuiltinSection('currentFocus')
           )}
           <InlineEditable
             tag="p"
@@ -1342,18 +1639,34 @@ function TwoColumnPreview({
   const accent = fmt.accentColor || '#2563EB';
   const leftSidebar = fmt.layoutColumns === 'two-left';
   const fontClass = fmt.fontFamily === 'serif' || fmt.fontFamily === 'charter' ? 'font-serif' : 'font-sans';
+  const fontSizeClass =
+    fmt.fontSizeScale === 'small' ? 'text-[11px]' : fmt.fontSizeScale === 'large' ? 'text-[13px]' : 'text-[12px]';
+  const lineSpacingClass =
+    fmt.lineSpacing === 'tight' ? 'leading-[1.26]' : fmt.lineSpacing === 'relaxed' ? 'leading-[1.52]' : 'leading-[1.38]';
   const padClass =
-    fmt.density === 'compact'
+    fmt.pageMargins === 'narrow'
+      ? 'p-[22px_28px]'
+      : fmt.pageMargins === 'wide'
+      ? 'p-[46px_54px]'
+      : fmt.density === 'compact'
       ? 'p-[30px_36px]'
       : fmt.density === 'spacious'
       ? 'p-[46px_50px]'
       : 'p-[36px_42px]';
+  const listMarker2 =
+    fmt.bulletStyle === 'dash'
+      ? "list-['–_'] pl-4"
+      : fmt.bulletStyle === 'arrow'
+      ? "list-['▸_'] pl-4"
+      : fmt.bulletStyle === 'square'
+      ? 'list-[square] pl-4'
+      : 'list-disc pl-4';
   const colGap = fmt.density === 'compact' ? 'space-y-3' : fmt.density === 'spacious' ? 'space-y-5' : 'space-y-4';
   const showLogo = fmt.headerAlign === 'split-logo' && Boolean(b.logoDataUrl);
 
   const secBox = (secId: PreviewFocusSection) =>
     editable
-      ? `rounded transition-all ${
+      ? `group/sec rounded transition-all ${
           activeSection === secId ? 'ring-2 ring-emerald-500/40 bg-emerald-50/20 p-1 -m-1' : 'hover:ring-1 hover:ring-slate-300 p-1 -m-1'
         }`
       : '';
@@ -1365,7 +1678,20 @@ function TwoColumnPreview({
     }));
   };
 
-  const renderTwoColHeading = (title: string, onRename?: (v: string) => void, focusSec?: PreviewFocusSection) => {
+  const hideBuiltin2Col = (key: BuiltinSectionKey) => {
+    onChangeCv?.((prev) => {
+      const cur = new Set(prev.hiddenSections || []);
+      cur.add(key);
+      return { ...prev, hiddenSections: Array.from(cur) };
+    });
+  };
+
+  const renderTwoColHeading = (
+    title: string,
+    onRename?: (v: string) => void,
+    focusSec?: PreviewFocusSection,
+    onRemoveSec?: () => void
+  ) => {
     const inner = (
       <InlineEditable
         editable={editable && Boolean(onRename)}
@@ -1374,22 +1700,71 @@ function TwoColumnPreview({
         onChange={onRename}
       />
     );
+    const removeBtn =
+      editable && onRemoveSec ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemoveSec();
+          }}
+          title="Remove / hide this section from CV"
+          className="print:hidden opacity-0 group-hover/sec:opacity-100 ml-1.5 px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[9px] font-sans font-semibold normal-case tracking-normal shrink-0"
+        >
+          ✕ Remove
+        </button>
+      ) : null;
+    const rulePx2 = fmt.ruleThickness === 'thin' ? '1px' : fmt.ruleThickness === 'thick' ? '3px' : '2px';
     if (fmt.sectionRule === 'shaded-box') {
       return (
         <div
-          style={{ backgroundColor: `${accent}16`, borderLeft: `3px solid ${accent}` }}
-          className="px-2 py-0.5 mb-2 uppercase tracking-wider text-[11.5px] font-bold"
+          style={{
+            backgroundColor: `${accent}16`,
+            borderLeftWidth: '3px',
+            borderLeftStyle: 'solid',
+            borderLeftColor: accent,
+            borderBottomWidth: '1px',
+            borderBottomStyle: 'solid',
+            borderBottomColor: `${accent}40`,
+          }}
+          className="px-2 py-0.5 mb-2 uppercase tracking-wider text-[11.5px] font-bold flex items-center justify-between"
         >
           <span style={{ color: accent }}>{inner}</span>
+          {removeBtn}
         </div>
       );
     }
     if (fmt.sectionRule === 'thick-gray') {
       return (
         <div className="mb-2">
-          <h2 className="text-[13px] font-bold text-slate-900 pb-0.5">{inner}</h2>
-          <div className="h-[2.2px] bg-[#CCCCCC] w-full" />
+          <div className="flex items-center justify-between pb-0.5">
+            <h2 className="text-[13px] font-bold text-slate-900">{inner}</h2>
+            {removeBtn}
+          </div>
+          <div style={{ borderBottomWidth: rulePx2, borderBottomStyle: 'solid', borderBottomColor: '#BEBEBE' }} className="w-full" />
         </div>
+      );
+    }
+    if (fmt.sectionRule === 'double-line') {
+      return (
+        <h2
+          style={{ color: accent, borderBottomWidth: '4px', borderBottomStyle: 'double', borderBottomColor: accent }}
+          className="text-[12.5px] font-bold uppercase tracking-wider pb-0.5 mb-2 flex items-center justify-between"
+        >
+          <span>{inner}</span>
+          {removeBtn}
+        </h2>
+      );
+    }
+    if (fmt.sectionRule === 'dashed-line') {
+      return (
+        <h2
+          style={{ color: accent, borderBottomWidth: rulePx2, borderBottomStyle: 'dashed', borderBottomColor: accent }}
+          className="text-[12.5px] font-bold uppercase tracking-wider pb-0.5 mb-2 flex items-center justify-between"
+        >
+          <span>{inner}</span>
+          {removeBtn}
+        </h2>
       );
     }
     if (fmt.sectionRule === 'accent-bar') {
@@ -1398,23 +1773,26 @@ function TwoColumnPreview({
           <h2 style={{ color: accent }} className="text-[13px] font-bold shrink-0">
             {inner}
           </h2>
-          <div style={{ backgroundColor: accent }} className="h-[2px] flex-1 opacity-75" />
+          <div style={{ borderBottomWidth: rulePx2, borderBottomStyle: 'solid', borderBottomColor: accent }} className="flex-1 opacity-85" />
+          {removeBtn}
         </div>
       );
     }
     if (fmt.sectionRule === 'none') {
       return (
-        <h2 style={{ color: accent }} className="text-[13px] font-bold uppercase tracking-wider mb-1.5">
-          {inner}
+        <h2 style={{ color: accent }} className="text-[13px] font-bold uppercase tracking-wider mb-1.5 flex items-center justify-between">
+          <span>{inner}</span>
+          {removeBtn}
         </h2>
       );
     }
     return (
       <h2
-        style={{ color: accent, borderColor: accent }}
-        className="text-[12.5px] font-bold uppercase tracking-wider border-b pb-0.5 mb-2"
+        style={{ color: accent, borderBottomWidth: rulePx2, borderBottomStyle: 'solid', borderBottomColor: accent }}
+        className="text-[12.5px] font-bold uppercase tracking-wider pb-0.5 mb-2 flex items-center justify-between"
       >
-        {inner}
+        <span>{inner}</span>
+        {removeBtn}
       </h2>
     );
   };
@@ -1434,7 +1812,16 @@ function TwoColumnPreview({
 
     return (
       <section key={cs.id} onClick={() => onSelectSection?.(cs.id)} className={secBox(cs.id)}>
-        {renderTwoColHeading(cs.heading || 'Additional Section', (v) => updateCs((s) => ({ ...s, heading: v })), cs.id)}
+        {renderTwoColHeading(
+          cs.heading || 'Additional Section',
+          (v) => updateCs((s) => ({ ...s, heading: v })),
+          cs.id,
+          () =>
+            onChangeCv?.((prev) => ({
+              ...prev,
+              customSections: (prev.customSections || []).filter((s) => s.id !== cs.id),
+            }))
+        )}
         <div className="space-y-2 text-[11.4px]">
           {valid.map((it) => (
             <div key={it.id}>
@@ -1476,7 +1863,7 @@ function TwoColumnPreview({
                 />
               )}
               {it.bullets.some((bl) => bl.trim()) && (
-                <ul className="list-disc pl-4 mt-0.5 space-y-0.5 text-slate-800">
+                <ul className={`${listMarker2} mt-0.5 space-y-0.5 text-slate-800`}>
                   {it.bullets.map((bl, i) =>
                     !editable && !bl.trim() ? null : (
                       <li key={i}>
@@ -1511,12 +1898,13 @@ function TwoColumnPreview({
   const sidebarKeys = new Set(['education', 'skills', 'competencies']);
   const sidebarNodeMap: Record<string, React.ReactNode> = {
     education:
-      cv.education.length > 0 ? (
+      !isSectionHidden(cv, 'education') && cv.education.length > 0 ? (
         <section key="education" onClick={() => onSelectSection?.('education')} className={secBox('education')}>
           {renderTwoColHeading(
             getSectionHeading(cv, 'education', 'Education'),
             (v) => renameBuiltinTitle('education', v),
-            'education'
+            'education',
+            () => hideBuiltin2Col('education')
           )}
           <div className="space-y-2.5 text-[11.5px]">
             {cv.education.map((e) => (
@@ -1581,12 +1969,13 @@ function TwoColumnPreview({
       ) : null,
 
     skills:
-      cv.skills.length > 0 ? (
+      !isSectionHidden(cv, 'skills') && cv.skills.length > 0 ? (
         <section key="skills" onClick={() => onSelectSection?.('skills')} className={secBox('skills')}>
           {renderTwoColHeading(
             getSectionHeading(cv, 'skills', 'Skills'),
             (v) => renameBuiltinTitle('skills', v),
-            'skills'
+            'skills',
+            () => hideBuiltin2Col('skills')
           )}
           <div className="space-y-2 text-[11.4px]">
             {cv.skills.map((s) => (
@@ -1624,7 +2013,7 @@ function TwoColumnPreview({
       ) : null,
 
     competencies:
-      cv.softSkills.trim() || editable ? (
+      !isSectionHidden(cv, 'competencies') && (cv.softSkills.trim() || editable) ? (
         <section
           key="competencies"
           onClick={() => onSelectSection?.('competencies')}
@@ -1635,7 +2024,8 @@ function TwoColumnPreview({
           {renderTwoColHeading(
             getSectionHeading(cv, 'competencies', 'Core Competencies'),
             (v) => renameBuiltinTitle('competencies', v),
-            'competencies'
+            'competencies',
+            () => hideBuiltin2Col('competencies')
           )}
           <InlineEditable
             tag="p"
@@ -1651,12 +2041,13 @@ function TwoColumnPreview({
   };
 
   const mainNodeMap: Record<string, React.ReactNode> = {
-    summary: b.summary.trim() ? (
+    summary: !isSectionHidden(cv, 'summary') && b.summary.trim() ? (
       <section key="summary" onClick={() => onSelectSection?.('basics')} className={secBox('basics')}>
         {renderTwoColHeading(
           getSectionHeading(cv, 'summary', 'Profile'),
           (v) => renameBuiltinTitle('summary', v),
-          'basics'
+          'basics',
+          () => hideBuiltin2Col('summary')
         )}
         <InlineEditable
           tag="p"
@@ -1670,12 +2061,13 @@ function TwoColumnPreview({
     ) : null,
 
     experience:
-      cv.experience.length > 0 ? (
+      !isSectionHidden(cv, 'experience') && cv.experience.length > 0 ? (
         <section key="experience" onClick={() => onSelectSection?.('experience')} className={secBox('experience')}>
           {renderTwoColHeading(
             getSectionHeading(cv, 'experience', 'Experience'),
             (v) => renameBuiltinTitle('experience', v),
-            'experience'
+            'experience',
+            () => hideBuiltin2Col('experience')
           )}
           <div className="space-y-2.5 text-[11.6px]">
             {cv.experience.map((ex) => (
@@ -1698,7 +2090,7 @@ function TwoColumnPreview({
                   </div>
                   <span className="text-[11px] text-slate-500 shrink-0">{ex.period}</span>
                 </div>
-                <ul className="list-disc pl-4 mt-0.5 space-y-0.5 text-slate-800">
+                <ul className={`${listMarker2} mt-0.5 space-y-0.5 text-slate-800`}>
                   {ex.bullets.map((bl, i) =>
                     !editable && !bl.trim() ? null : (
                       <li key={i}>
@@ -1729,12 +2121,13 @@ function TwoColumnPreview({
       ) : null,
 
     projects:
-      cv.projects.length > 0 ? (
+      !isSectionHidden(cv, 'projects') && cv.projects.length > 0 ? (
         <section key="projects" onClick={() => onSelectSection?.('projects')} className={secBox('projects')}>
           {renderTwoColHeading(
             getSectionHeading(cv, 'projects', 'Projects'),
             (v) => renameBuiltinTitle('projects', v),
-            'projects'
+            'projects',
+            () => hideBuiltin2Col('projects')
           )}
           <div className="space-y-2.5 text-[11.6px]">
             {cv.projects.map((p) => (
@@ -1815,14 +2208,15 @@ function TwoColumnPreview({
       ) : null,
 
     achievements:
-      cv.achievements.length > 0 ? (
+      !isSectionHidden(cv, 'achievements') && cv.achievements.length > 0 ? (
         <section key="achievements" onClick={() => onSelectSection?.('achievements')} className={secBox('achievements')}>
           {renderTwoColHeading(
             getSectionHeading(cv, 'achievements', 'Achievements & Leadership'),
             (v) => renameBuiltinTitle('achievements', v),
-            'achievements'
+            'achievements',
+            () => hideBuiltin2Col('achievements')
           )}
-          <ul className="list-disc pl-4 space-y-1 text-[11.4px] text-slate-800">
+          <ul className={`${listMarker2} space-y-1 text-[11.4px] text-slate-800`}>
             {cv.achievements.map((a) => (
               <li key={a.id}>
                 <strong>
@@ -1857,7 +2251,7 @@ function TwoColumnPreview({
       ) : null,
 
     currentFocus:
-      cv.currentFocus.trim() || editable ? (
+      !isSectionHidden(cv, 'currentFocus') && (cv.currentFocus.trim() || editable) ? (
         <section
           key="currentFocus"
           onClick={() => onSelectSection?.('currentFocus')}
@@ -1868,7 +2262,8 @@ function TwoColumnPreview({
           {renderTwoColHeading(
             getSectionHeading(cv, 'currentFocus', 'Current Focus'),
             (v) => renameBuiltinTitle('currentFocus', v),
-            'currentFocus'
+            'currentFocus',
+            () => hideBuiltin2Col('currentFocus')
           )}
           <InlineEditable
             tag="p"
@@ -1905,10 +2300,19 @@ function TwoColumnPreview({
   );
 
   return (
-    <div id="cv-print-sheet" className={`bg-white text-slate-900 shadow-2xl mx-auto w-[794px] min-h-[1122px] ${padClass} ${fontClass}`}>
+    <div id="cv-print-sheet" className={`bg-white text-slate-900 shadow-2xl mx-auto w-[794px] min-h-[1122px] ${padClass} ${fontClass} ${fontSizeClass} ${lineSpacingClass}`}>
       <div
         onClick={() => onSelectSection?.('basics')}
-        className={`border-b border-slate-200 pb-3 mb-4 ${secBox('basics')} ${
+        style={
+          fmt.headerDivider === false
+            ? undefined
+            : {
+                borderBottomWidth: fmt.ruleThickness === 'thick' ? '2.5px' : '1.2px',
+                borderBottomStyle: 'solid',
+                borderBottomColor: fmt.headerDivider ? accent : '#CBD5E1',
+              }
+        }
+        className={`pb-3 mb-4 ${secBox('basics')} ${
           fmt.headerAlign === 'center' ? 'text-center' : 'flex items-center justify-between gap-4 text-left'
         }`}
       >
