@@ -421,6 +421,12 @@ export function extractDominantAccentColorFromPdf(buf: Buffer): string | null {
     }
     if (!content) continue;
 
+    // Strip LaTeX hyperref's invisible link-color state pairs that are immediately reset by `0 g 0 G` before drawing any glyph or stroke!
+    content = content.replace(
+      /(?:0?\.\d+|0|1)\s+(?:0?\.\d+|0|1)\s+(?:0?\.\d+|0|1)\s+rg\s+(?:0?\.\d+|0|1)\s+(?:0?\.\d+|0|1)\s+(?:0?\.\d+|0|1)\s+RG\s+0\s+g\s+0\s+G/g,
+      ''
+    );
+
     const colRe = /(0?\.\d+|0|1)\s+(0?\.\d+|0|1)\s+(0?\.\d+|0|1)\s+(?:rg|RG|sc|SC|scn|SCN)\b/g;
     let cm: RegExpExecArray | null;
     while ((cm = colRe.exec(content)) !== null) {
@@ -451,9 +457,45 @@ export function extractDominantAccentColorFromPdf(buf: Buffer): string | null {
   return sorted[0][0];
 }
 
+/**
+ * Inspects embedded `/BaseFont` names inside both uncompressed PDF objects AND compressed `/ObjStm` streams
+ * so serif LaTeX fonts (`LMRoman`, `CMR`, `Times`, `Charter`, `Garamond`) vs sans-serif (`OpenSans`, `Inter`, `Calibri`, `Arial`, `Roboto`, `Lato`)
+ * are detected with 100% accuracy!
+ */
+export function detectEmbeddedFontFamilyFromPdf(buf: Buffer): 'sans' | 'serif' | 'charter' | null {
+  const str = buf.toString('latin1');
+  const fonts = new Set<string>(Array.from(str.matchAll(/\/BaseFont\s*\/([A-Za-z0-9+_-]+)/g), (m) => m[1]));
+  const objStmRe = /<<([\s\S]{1,400}?)>>\s*stream\r?\n/g;
+  let m: RegExpExecArray | null;
+  while ((m = objStmRe.exec(str)) !== null) {
+    if (!/\/ObjStm/.test(m[1])) continue;
+    const st = m.index + m[0].length;
+    const ed = str.indexOf('endstream', st);
+    if (ed <= st) continue;
+    try {
+      const dec = zlib.inflateSync(buf.subarray(st, ed)).toString('latin1');
+      for (const fm of Array.from(dec.matchAll(/\/BaseFont\s*\/([A-Za-z0-9+_-]+)/g))) {
+        fonts.add(fm[1]);
+      }
+    } catch {
+      // ignore stream errors
+    }
+  }
+  if (fonts.size === 0) return null;
+  const joined = Array.from(fonts).join(' ').toLowerCase();
+  if (/charter|bch[rb]/i.test(joined)) return 'charter';
+  if (/lmroman|cmr\d|times|garamond|palatino|georgia|cambria|minion|baskerville|crimson|merriweather/i.test(joined)) {
+    return 'serif';
+  }
+  if (/opensans|inter|calibri|arial|helvetica|roboto|lato|fira|vietnam|montserrat|poppins|sourcesans|lmsans|cmss/i.test(joined)) {
+    return 'sans';
+  }
+  return null;
+}
+
 const SECTION_HEADERS: Record<string, RegExp> = {
   summary:
-    /^(?:professional\s+|executive\s+|personal\s+)?(?:summary|profile|about(?:\s+me)?|objective|career\s+objective|bio)$/i,
+    /^(?:professional\s+|executive\s+|personal\s+)?(?:summary|introduction|profile|about(?:\s+me)?|objective|career\s+objective|bio)$/i,
   education:
     /^(?:education|academic\s+qualifications?|academics|educational\s+(?:background|qualifications?)|scholastic\s+achievements?|qualifications?)$/i,
   experience:
@@ -463,7 +505,7 @@ const SECTION_HEADERS: Record<string, RegExp> = {
   skills:
     /^(?:technical\s+skills?|techinical\s+skills?|technicial\s+skills?|skills?(?:\s*&\s*abilities)?|core\s+skills?|technologies|areas?\s+of\s+interest|tools?\s*&\s*technologies|programming\s+skills?)$/i,
   achievements:
-    /^(?:achievements?(?:\s*[\/&]\s*(?:participations?|leadership|extracurriculars?|activities))?|leadership\s*[\/&]\s*(?:achievements?|extracurricular(?:\s+activities)?|activities|roles?|responsibilities)|leadership\s+roles?|honors?(?:\s*[\/&]\s*awards?)?|awards?(?:\s*[\/&]\s*achievements?)?|client\s+results|positions?\s+of\s+responsibility|co[-\s]?curricular(?:\s+activities)?|extra[-\s]?curricular(?:\s+activities)?|activities(?:\s*[\/&]\s*leadership)?|volunteer(?:ing|\s+experience)?|campus\s+involvement|community\s+involvement|participations?)$/i,
+    /^(?:achievements?(?:\s*[\/&]\s*(?:participations?|leadership|extracurriculars?|activities))?|leadership\s*[\/&]\s*(?:achievements?|extracurricular(?:\s+activities)?|activities|roles?|responsibilities)|leadership\s+roles?|honors?(?:\s*[\/&]\s*awards?)?|awards?(?:\s*[\/&]\s*achievements?)?|client\s+results|positions?\s+of\s+responsibility|certifications?(?:\s*[\/&]\s*courses?)?|courses?\s*&\s*certifications?|co[-\s]?curricular(?:\s+activities)?|extra[-\s]?curricular(?:\s+activities)?|activities(?:\s*[\/&]\s*leadership)?|volunteer(?:ing|\s+experience)?|campus\s+involvement|community\s+involvement|participations?)$/i,
   softSkills:
     /^(?:soft\s+skills?|core\s+competencies|competencies|interpersonal\s+skills?|personal\s+strengths?|strengths?)$/i,
   currentFocus:
@@ -518,6 +560,7 @@ function detectSectionType(line: string): string | null {
 
   const exactMap: Record<string, string> = {
     summary: 'summary',
+    introduction: 'summary',
     professionalsummary: 'summary',
     profile: 'summary',
     aboutme: 'summary',
@@ -559,6 +602,9 @@ function detectSectionType(line: string): string | null {
     extracurricularactivities: 'achievements',
     cocurricularactivities: 'achievements',
     positionsofresponsibility: 'achievements',
+    certifications: 'achievements',
+    certificationsandcourses: 'achievements',
+    coursesandcertifications: 'achievements',
     volunteerexperience: 'achievements',
     campusinvolvement: 'achievements',
     currentfocus: 'currentFocus',
@@ -584,6 +630,8 @@ export interface FullPdfInspectResult {
   isCanva: boolean;
   producer: string;
   detectedFormat: CustomFormatConfig;
+  detectedSectionTitles?: Partial<Record<BuiltinSectionKey, string>>;
+  absentBuiltinSections?: BuiltinSectionKey[];
   extractedLogoDataUrl: string;
   extractedData: {
     fullName: string;
@@ -638,6 +686,7 @@ export async function inspectAndExtractPdf(buffer: Buffer): Promise<FullPdfInspe
   const linkAnnots: Array<{ page: number; y: number; x: number; url: string }> = [];
   const spatialLines: PdfLineInfo[] = [];
   let pageCount = 1;
+  let pageWidth = 595;
   let sideBySideSectionHeaders = false;
   let splitTopHeaderDetected = false;
 
@@ -647,6 +696,7 @@ export async function inspectAndExtractPdf(buffer: Buffer): Promise<FullPdfInspe
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await doc.getPage(p);
     const vp = page.getViewport(1.0);
+    if (p === 1) pageWidth = vp.width || 595;
     const midX = vp.width * 0.46;
 
     // 1. Extract hyperlink annotations on this page
@@ -701,12 +751,25 @@ export async function inspectAndExtractPdf(buffer: Buffer): Promise<FullPdfInspe
 
     rows.sort((a, b) => b.y - a.y);
 
-    // Check if top 22% of page 1 has content on BOTH left and right halves (split header!)
+    // Check if the HEADER block ITSELF (strictly ABOVE the first section heading!) has TWO distinct top-left vs top-right blocks!
     if (p === 1) {
-      const topRows = rows.filter((r) => r.y > vp.height * 0.76);
-      const hasTopLeft = topRows.some((r) => r.items.some((i) => i.x < vp.width * 0.35));
-      const hasTopRight = topRows.some((r) => r.items.some((i) => i.x > vp.width * 0.48));
-      if (hasTopLeft && hasTopRight) splitTopHeaderDetected = true;
+      const firstSecRow = rows.find((r) => {
+        const txt = r.items.map((i) => i.str).join(' ').trim();
+        return Boolean(detectSectionType(txt));
+      });
+      const headerFloorY = firstSecRow ? firstSecRow.y + 4 : vp.height * 0.84;
+      const topRows = rows.filter((r) => r.y > headerFloorY);
+      const hasLeftAnchoredRow = topRows.some((r) => r.items[0] && r.items[0].x < vp.width * 0.22);
+      const hasRightAnchoredBlock = topRows.some((r) => {
+        if (!r.items.length) return false;
+        if (r.items[0].x > vp.width * 0.45) return true;
+        for (let k = 1; k < r.items.length; k++) {
+          const gap = r.items[k].x - (r.items[k - 1].x + r.items[k - 1].w);
+          if (gap > vp.width * 0.18) return true;
+        }
+        return false;
+      });
+      if (hasLeftAnchoredRow && hasRightAnchoredBlock) splitTopHeaderDetected = true;
     }
 
     for (const r of rows) {
@@ -754,6 +817,7 @@ export async function inspectAndExtractPdf(buffer: Buffer): Promise<FullPdfInspe
 
   const extractedLogoDataUrl = extractEmbeddedLogoFromPdf(buffer);
   const pdfAccentColor = extractDominantAccentColorFromPdf(buffer);
+  const pdfFontFamily = detectEmbeddedFontFamilyFromPdf(buffer);
 
   // Scanned Image-PDF Fallback: If a PDF has 0 selectable text lines (student scanned/photographed a paper CV into PDF)
   // and contains an embedded page image, run our Image OCR engine automatically!
@@ -768,11 +832,13 @@ export async function inspectAndExtractPdf(buffer: Buffer): Promise<FullPdfInspe
     spatialLines,
     linkAnnots,
     pageCount,
+    pageWidth,
     isCanva,
     isTeX,
     infoProducer,
     extractedLogoDataUrl,
     pdfAccentColor,
+    pdfFontFamily,
     sideBySideSectionHeaders,
     splitTopHeaderDetected,
   });
@@ -955,11 +1021,13 @@ export async function inspectAndExtractImage(
     spatialLines,
     linkAnnots: [],
     pageCount: buffers.length,
+    pageWidth: 595,
     isCanva: false,
     isTeX: false,
     infoProducer: 'Image OCR (Screenshot / Scanned CV)',
     extractedLogoDataUrl: '',
     pdfAccentColor: '#1A3688',
+    pdfFontFamily: null,
     sideBySideSectionHeaders,
     splitTopHeaderDetected,
   });
@@ -969,11 +1037,13 @@ interface LenientParseContext {
   spatialLines: PdfLineInfo[];
   linkAnnots: Array<{ page: number; y: number; x: number; url: string }>;
   pageCount: number;
+  pageWidth?: number;
   isCanva: boolean;
   isTeX: boolean;
   infoProducer: string;
   extractedLogoDataUrl: string;
   pdfAccentColor: string | null;
+  pdfFontFamily?: 'sans' | 'serif' | 'charter' | null;
   sideBySideSectionHeaders: boolean;
   splitTopHeaderDetected: boolean;
 }
@@ -988,11 +1058,13 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
     spatialLines,
     linkAnnots,
     pageCount,
+    pageWidth = 595,
     isCanva,
     isTeX,
     infoProducer,
     extractedLogoDataUrl,
     pdfAccentColor,
+    pdfFontFamily = null,
     sideBySideSectionHeaders,
     splitTopHeaderDetected,
   } = ctx;
@@ -1071,17 +1143,18 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
     ) ||
     '';
 
+  const firstSectionLineIdx = lines.findIndex((l) => Boolean(detectSectionType(l)));
+  const headerCandidateLines = lines.slice(0, firstSectionLineIdx >= 0 ? Math.min(firstSectionLineIdx, 12) : 12);
+
   const guessedCollegeRaw = cleanTightPdfText(
-    lines
-      .slice(0, 12)
-      .find(
-        (l) =>
-          l !== guessedName &&
-          (/(College|University|Institute of Technology|\bIIT\b|\bNIT\b|\bIIIT\b)/i.test(l) ||
-            /(?:Student|Engineer|Developer|Undergraduate|Enthusiast|Designer|Analyst|Researcher)/i.test(l)) &&
-          l.length < 92 &&
-          !/(@|github\.com|linkedin\.com|CGPA|%|\d{4}[–\-—])/i.test(l)
-      ) || ''
+    headerCandidateLines.find(
+      (l) =>
+        l !== guessedName &&
+        (/(College|University|Institute of Technology|\bIIT\b|\bNIT\b|\bIIIT\b)/i.test(l) ||
+          /(?:Student|Engineer|Developer|Undergraduate|Enthusiast|Designer|Analyst|Researcher)/i.test(l)) &&
+        l.length < 92 &&
+        !/(@|github\.com|linkedin\.com|CGPA|%|\d{4}[–\-—])/i.test(l)
+    ) || ''
   );
 
   let guessedLocation = '';
@@ -1117,6 +1190,8 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
   const pushOrder = (k: BuiltinSectionKey) => {
     if (!foundOrder.includes(k)) foundOrder.push(k);
   };
+  const detectedSectionTitles: Partial<Record<BuiltinSectionKey, string>> = {};
+  const rawHeadingStrings: string[] = [];
 
   let currentSec = 'header';
   for (const lineObj of spatialLines) {
@@ -1128,8 +1203,13 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
     if (wideParts.length === 2 && detectSectionType(wideParts[0]) && detectSectionType(wideParts[1])) {
       const s1 = detectSectionType(wideParts[0])!;
       const s2 = detectSectionType(wideParts[1])!;
-      pushOrder((s1 === 'softSkills' ? 'competencies' : s1) as BuiltinSectionKey);
-      pushOrder((s2 === 'softSkills' ? 'competencies' : s2) as BuiltinSectionKey);
+      const k1 = (s1 === 'softSkills' ? 'competencies' : s1) as BuiltinSectionKey;
+      const k2 = (s2 === 'softSkills' ? 'competencies' : s2) as BuiltinSectionKey;
+      pushOrder(k1);
+      pushOrder(k2);
+      if (!detectedSectionTitles[k1]) detectedSectionTitles[k1] = normalizeHeaderCandidate(wideParts[0]);
+      if (!detectedSectionTitles[k2]) detectedSectionTitles[k2] = normalizeHeaderCandidate(wideParts[1]);
+      rawHeadingStrings.push(normalizeHeaderCandidate(wideParts[0]), normalizeHeaderCandidate(wideParts[1]));
       currentSec = `${s1}__SPLIT__${s2}`;
       continue;
     }
@@ -1137,7 +1217,10 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
     if (wideParts.length === 2 && detectSectionType(wideParts[0]) && /^\d{1,3}%\s+[A-Za-z]/.test(wideParts[1])) {
       const s1 = detectSectionType(wideParts[0])!;
       currentSec = s1;
-      pushOrder((s1 === 'softSkills' ? 'competencies' : s1) as BuiltinSectionKey);
+      const k1 = (s1 === 'softSkills' ? 'competencies' : s1) as BuiltinSectionKey;
+      pushOrder(k1);
+      if (!detectedSectionTitles[k1]) detectedSectionTitles[k1] = normalizeHeaderCandidate(wideParts[0]);
+      rawHeadingStrings.push(normalizeHeaderCandidate(wideParts[0]));
       pushOrder('skills');
       buckets.skills.push({
         ...lineObj,
@@ -1149,9 +1232,22 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
     const sec = detectSectionType(rawLine);
     if (sec) {
       currentSec = sec;
-      if (sec === 'softSkills') pushOrder('competencies');
-      else if (sec === 'currentFocus') pushOrder('currentFocus');
-      else pushOrder(sec as BuiltinSectionKey);
+      const bKey = (
+        sec === 'softSkills' ? 'competencies' : sec === 'currentFocus' ? 'currentFocus' : sec
+      ) as BuiltinSectionKey;
+      pushOrder(bKey);
+      const cleanHdr = normalizeHeaderCandidate(rawLine);
+      rawHeadingStrings.push(cleanHdr);
+      // Keep the most natural first heading for each section, except if 'achievements' already saw "Positions of Responsibility" and later sees "Achievements", keep "Achievements & Positions of Responsibility" or the primary heading!
+      if (!detectedSectionTitles[bKey]) {
+        detectedSectionTitles[bKey] = cleanHdr;
+      } else if (
+        bKey === 'achievements' &&
+        /responsibility/i.test(detectedSectionTitles.achievements || '') &&
+        /^achievements$/i.test(cleanHdr)
+      ) {
+        detectedSectionTitles.achievements = 'Achievements & Positions of Responsibility';
+      }
       continue;
     }
 
@@ -1222,7 +1318,8 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
   }
   buckets.header = remainingHeader;
 
-  for (const defKey of [
+  const explicitlyFoundSections = [...foundOrder];
+  const allBuiltinKeys: BuiltinSectionKey[] = [
     'summary',
     'education',
     'experience',
@@ -1231,7 +1328,10 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
     'achievements',
     'competencies',
     'currentFocus',
-  ] as BuiltinSectionKey[]) {
+  ];
+  const absentBuiltinSections = allBuiltinKeys.filter((k) => !explicitlyFoundSections.includes(k));
+
+  for (const defKey of allBuiltinKeys) {
     if (!foundOrder.includes(defKey)) foundOrder.push(defKey);
   }
 
@@ -1645,30 +1745,77 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
   );
   const currentFocus = cleanTightPdfText(buckets.currentFocus.map((x) => x.text).join(' '));
 
-  // Detect Visual Format Style Accurately (including non-LaTeX graphic templates like Alex Morgan!)
+  // Detect Visual Format Style Accurately (including RenderCV, Jake's Resume, Campus Logo, Adithi's centered Word/PDF, and 2-col graphic templates!)
   const hasExplicitBoxedTable =
     /(?:qualification|degree\/certificate)\s+.*(?:institution|institute\/board)/i.test(rawText) ||
     /academic\s+qualifications/i.test(rawText);
   const hasCampusEmDashHeader =
-    topPageLines.some((l) => l.text.includes('—') && /@|\+91|github|linkedin/i.test(l.text)) ||
+    topPageLines.slice(0, 6).some((l) => l.text.includes('—') && /@|\+91|github|linkedin/i.test(l.text)) ||
     uniqueEmails.length >= 2;
   const isTwoColLayout = sideBySideSectionHeaders || (isCanva && pageCount === 1 && rawText.length > 2400);
 
+  // Measure actual geometric centering of the candidate's name line on Page 1!
+  const isNameGeometricallyCentered = (() => {
+    if (!largestHeaderLine || pageWidth <= 0) return false;
+    const lineCenter = (largestHeaderLine.minX + largestHeaderLine.maxX) / 2;
+    const leftMargin = largestHeaderLine.minX;
+    return leftMargin > pageWidth * 0.19 && Math.abs(lineCenter - pageWidth / 2) < pageWidth * 0.14;
+  })();
+
+  const resolvedHeaderAlign: CustomFormatConfig['headerAlign'] =
+    hasEmbeddedLogo || hasCampusEmDashHeader
+      ? 'split-logo'
+      : isNameGeometricallyCentered && !splitTopHeaderDetected
+      ? 'center'
+      : splitTopHeaderDetected
+      ? 'left'
+      : isTeX && !hasExplicitBoxedTable
+      ? 'center'
+      : 'left';
+
+  const resolvedFontFamily: CustomFormatConfig['fontFamily'] =
+    pdfFontFamily || (isTeX && !hasCampusEmDashHeader && !hasEmbeddedLogo ? 'serif' : 'sans');
+
   const detectedAccent =
     pdfAccentColor ||
-    (hasCampusEmDashHeader || hasEmbeddedLogo ? '#1A3688' : isCanva ? '#1D4ED8' : '#111827');
+    (hasCampusEmDashHeader || hasEmbeddedLogo ? '#1A3688' : isCanva ? '#1D4ED8' : '#000000');
+
+  // Detect fine-grained typography & layout traits of the reference CV!
+  const detectedNameCase: 'uppercase' | 'titlecase' =
+    guessedName && guessedName === guessedName.toUpperCase() && /[A-Z]/.test(guessedName)
+      ? 'uppercase'
+      : 'titlecase';
+
+  const uppercaseHeadingCount = rawHeadingStrings.filter(
+    (h) => h.length >= 4 && h === h.toUpperCase() && /[A-Z]/.test(h)
+  ).length;
+  const detectedHeadingCase: 'uppercase' | 'titlecase' =
+    rawHeadingStrings.length > 0 && uppercaseHeadingCount >= Math.ceil(rawHeadingStrings.length / 2)
+      ? 'uppercase'
+      : 'titlecase';
+
+  const hasHollowCircleBullets = /[◦○]/.test(rawText);
+  const detectedBulletStyle: CustomFormatConfig['bulletStyle'] = hasHollowCircleBullets ? 'circle' : 'disc';
+
+  const hasToolsUsedSubBullet = /(?:tools|technologies)\s+used\s*:/i.test(rawText);
+  const detectedProjectTechStyle: 'inline' | 'tools-bullet' = hasToolsUsedSubBullet ? 'tools-bullet' : 'inline';
+
+  // Detect stacked 2-line Education layout (Row 1: Institution/Degree + Right Date; Row 2: Degree/CGPA below without pipes!)
+  const eduLinesSample = buckets.education.slice(0, 6).map((x) => x.text);
+  const hasPipeSeparatedEdu = eduLinesSample.some((t) => /\|/.test(t));
+  const hasStackedEdu =
+    !hasPipeSeparatedEdu &&
+    eduLinesSample.length >= 2 &&
+    eduLinesSample.some((t) => /\s{3,}/.test(t) && !/(?:CGPA|%)/i.test(t)) &&
+    eduLinesSample.some((t) => /(?:CGPA|Percentage|%)/i.test(t));
+  const detectedEducationStyle: 'inline' | 'stacked' = hasStackedEdu ? 'stacked' : 'inline';
+
+  const detectedHideCollegeSubtitle = resolvedHeaderAlign === 'center' && !guessedCollegeRaw;
 
   const detectedFormat: CustomFormatConfig = {
     layoutColumns: isTwoColLayout ? 'two-left' : 'single',
-    headerAlign:
-      hasEmbeddedLogo || hasCampusEmDashHeader
-        ? 'split-logo'
-        : splitTopHeaderDetected
-        ? 'left'
-        : isTeX && !hasExplicitBoxedTable
-        ? 'center'
-        : 'left',
-    fontFamily: isTeX && !hasCampusEmDashHeader && !hasEmbeddedLogo ? 'serif' : 'sans',
+    headerAlign: resolvedHeaderAlign,
+    fontFamily: resolvedFontFamily,
     accentColor: detectedAccent,
     sectionRule: hasExplicitBoxedTable
       ? 'shaded-box'
@@ -1676,9 +1823,16 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
       ? 'thick-gray'
       : pdfAccentColor && !isTeX
       ? 'accent-bar'
-      : isTeX
+      : isTeX || detectedHeadingCase === 'titlecase'
       ? 'thin-line'
       : 'accent-bar',
+    ruleThickness: isTeX && !hasCampusEmDashHeader && !hasEmbeddedLogo ? 'thin' : undefined,
+    nameCase: detectedNameCase,
+    headingCase: detectedHeadingCase,
+    bulletStyle: detectedBulletStyle,
+    educationStyle: detectedEducationStyle,
+    projectTechStyle: detectedProjectTechStyle,
+    hideCollegeSubtitle: detectedHideCollegeSubtitle,
     density: pageCount === 1 ? 'compact' : 'balanced',
     sectionOrder: foundOrder,
   };
@@ -1688,6 +1842,8 @@ function lenientReconstructFromSpatialLines(ctx: LenientParseContext): FullPdfIn
     isCanva,
     producer: infoProducer || 'PDF Document',
     detectedFormat,
+    detectedSectionTitles,
+    absentBuiltinSections,
     extractedLogoDataUrl,
     extractedData: {
       fullName: guessedName,

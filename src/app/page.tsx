@@ -149,7 +149,7 @@ export default function LeafCVStudio() {
   } | null>(null);
   const [showLiveFormatDrawer, setShowLiveFormatDrawer] = useState(false);
   const [showCustomSetupPreview, setShowCustomSetupPreview] = useState(true);
-  const [hasExplicitCustomFormat, setHasExplicitCustomFormat] = useState(false);
+  const [, setHasExplicitCustomFormat] = useState(false);
   const [hasUserUploadedCv, setHasUserUploadedCv] = useState(false);
 
   // Add New Custom Section Modal State
@@ -301,6 +301,7 @@ export default function LeafCVStudio() {
             customFormat: prev.customFormat,
             customSections: prev.customSections,
             sectionTitles: prev.sectionTitles,
+            hiddenSections: prev.hiddenSections,
             basics: {
               ...BLANK_STUDENT_CV.basics,
               fullName:
@@ -344,6 +345,7 @@ export default function LeafCVStudio() {
         customFormat: prev.customFormat,
         customSections: prev.customSections,
         sectionTitles: prev.sectionTitles,
+        hiddenSections: prev.hiddenSections,
         basics: {
           ...BLANK_STUDENT_CV.basics,
           fullName:
@@ -379,11 +381,7 @@ export default function LeafCVStudio() {
       if (nextFiles.length === 0) return cleanBase;
       let acc = cleanBase;
       for (const item of nextFiles) {
-        const fmtToUse =
-          prev.template === 'custom-studio' && !hasExplicitCustomFormat && item.detectedFormat
-            ? item.detectedFormat
-            : undefined;
-        acc = smartMergeExtractedIntoCv(acc, item.extracted || {}, item.logoDataUrl, fmtToUse);
+        acc = smartMergeExtractedIntoCv(acc, item.extracted || {}, item.logoDataUrl, undefined);
       }
       return acc;
     });
@@ -421,6 +419,8 @@ export default function LeafCVStudio() {
     setHasExplicitCustomFormat(false);
     setCv((prev) => ({
       ...prev,
+      sectionTitles: {},
+      hiddenSections: [],
       customFormat: { ...DEFAULT_CUSTOM_FORMAT },
     }));
     showToast('Removed cloned reference format and reset Custom Format Studio to default!');
@@ -446,12 +446,23 @@ export default function LeafCVStudio() {
       if (res.ok && data.detectedFormat) {
         setHasExplicitCustomFormat(true);
         setClonedFormatSourceName(files.map((f) => f.name).join(', '));
-        // Option A ("Upload Reference Format PDF / Image") ALWAYS clones ONLY the visual format/style first,
-        // so uploading a third-party template (e.g. Alex Morgan) NEVER overwrites your name or CV data!
+        const clonedTitles = (data.detectedSectionTitles || {}) as Partial<Record<BuiltinSectionKey, string>>;
+        const absentList = Array.isArray(data.absentBuiltinSections) ? (data.absentBuiltinSections as BuiltinSectionKey[]) : [];
+        // Hide optional bottom filler sections (competencies / currentFocus) if the reference CV does NOT use them!
+        const optionalAbsentToHide: BuiltinSectionKey[] = absentList.filter(
+          (k) => k === 'competencies' || k === 'currentFocus'
+        );
+        // Option A ("Upload Reference Format PDF / Image") ALWAYS clones ONLY the visual format/style + section headings,
+        // so uploading a third-party template (e.g. John's CV or Alex Morgan) NEVER overwrites your name or CV data!
         setCv((prev) => ({
           ...prev,
           template: 'custom-studio',
           customFormat: data.detectedFormat,
+          sectionTitles: {
+            ...(prev.sectionTitles || {}),
+            ...clonedTitles,
+          },
+          hiddenSections: Array.from(new Set([...(prev.hiddenSections || []), ...optionalAbsentToHide])),
         }));
         if (data.extractedData) {
           setClonedPdfPayload({
@@ -1188,10 +1199,8 @@ export default function LeafCVStudio() {
         applyExtractedPdfDataToCv(
           ext,
           data.extractedLogoDataUrl,
-          // Only apply the uploaded PDF's visual format if the user has NOT already cloned/customized a reference format!
-          cv.template === 'custom-studio' && !hasExplicitCustomFormat && data.detectedFormat
-            ? data.detectedFormat
-            : undefined
+          // NEVER overwrite template/format from Box 2 ("Upload YOUR Old CV") — Box 2 is strictly for personal details & projects, while Box 1 controls the visual format!
+          undefined
         );
 
         setImportedFiles((prev) => [...prev, newEntry]);
@@ -2093,6 +2102,73 @@ export default function LeafCVStudio() {
                   </div>
                 </div>
 
+                {/* Row B2: Cloned Fine-Grained Style Controls (Heading Case, Bullets, Education & Project Style) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Heading &amp; Name Case</label>
+                    <select
+                      value={`${customFmt.nameCase || 'uppercase'}_${customFmt.headingCase || 'uppercase'}`}
+                      onChange={(e) => {
+                        const [nc, hc] = e.target.value.split('_') as [
+                          'uppercase' | 'titlecase',
+                          'uppercase' | 'titlecase',
+                        ];
+                        updateCustomFmt({ nameCase: nc, headingCase: hc });
+                      }}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="titlecase_titlecase">Title Case (John Varghese / Introduction)</option>
+                      <option value="uppercase_uppercase">ALL CAPS (ARJUN DEV J / SUMMARY)</option>
+                      <option value="uppercase_titlecase">CAPS Name + Title-Case Headings</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Bullet Marker Style</label>
+                    <select
+                      value={customFmt.bulletStyle || 'disc'}
+                      onChange={(e) =>
+                        updateCustomFmt({ bulletStyle: e.target.value as CustomFormatConfig['bulletStyle'] })
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="disc">• Solid Disc Bullet</option>
+                      <option value="circle">◦ Hollow Circle (RenderCV Style)</option>
+                      <option value="dash">– Clean En-Dash</option>
+                      <option value="arrow">▸ Triangle Arrow</option>
+                      <option value="square">▪ Square Bullet</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Education Row Layout</label>
+                    <select
+                      value={customFmt.educationStyle || 'inline'}
+                      onChange={(e) =>
+                        updateCustomFmt({ educationStyle: e.target.value as 'inline' | 'stacked' })
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="inline">Single-Line (Degree | College | CGPA)</option>
+                      <option value="stacked">Stacked 2-Line (College + Date / Degree + CGPA)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Project Tech Stack Style</label>
+                    <select
+                      value={customFmt.projectTechStyle || 'inline'}
+                      onChange={(e) =>
+                        updateCustomFmt({ projectTechStyle: e.target.value as 'inline' | 'tools-bullet' })
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="inline">Inline Pipe (Title | Tech Stack)</option>
+                      <option value="tools-bullet">Sub-Bullet (◦ Tools Used: ...)</option>
+                    </select>
+                  </div>
+                </div>
+
                 {/* Row C: Reorder Sections Any Way User Wants */}
                 <div className="space-y-2">
                   <span className="text-xs font-bold text-slate-700 block">
@@ -2451,12 +2527,23 @@ export default function LeafCVStudio() {
                       <Upload className="w-5 h-5" />
                     </div>
                     <div>
-                      <h4 className="text-base font-bold text-slate-900">Upload Old PDF, Canva CV, or CV Image</h4>
+                      <h4 className="text-base font-bold text-slate-900">Upload YOUR Old CV (Details &amp; Projects Only)</h4>
                       <p className="text-xs text-slate-500">
-                        Auto-upgrades raw CVs to Overleaf ATS quality & smart-merges multiple PDFs
+                        {clonedFormatSourceName
+                          ? `Extracts your details while keeping your "${clonedFormatSourceName}" visual format locked!`
+                          : 'Extracts & merges your personal details into whichever template you picked in Box 1 above'}
                       </p>
                     </div>
                   </div>
+
+                  {clonedFormatSourceName && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-900 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>
+                        Format Lock Active: Uploading your old CV here will fill in <strong>your details</strong> into <strong>{clonedFormatSourceName}</strong>&apos;s layout!
+                      </span>
+                    </div>
+                  )}
 
                   <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-indigo-500 rounded-2xl p-7 cursor-pointer bg-slate-50/70 transition text-center">
                     <Upload className="w-7 h-7 text-slate-400 mb-2" />
@@ -2535,7 +2622,30 @@ export default function LeafCVStudio() {
                                 {f.name}
                               </span>
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {f.detectedFormat && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setHasExplicitCustomFormat(true);
+                                    setClonedFormatSourceName(f.name);
+                                    const remaining = importedFiles.filter((x) => x.id !== f.id);
+                                    setImportedFiles(remaining);
+                                    setCv((prev) => ({
+                                      ...prev,
+                                      template: 'custom-studio',
+                                      customFormat: f.detectedFormat,
+                                    }));
+                                    rebuildCvFromUploadedFileList(remaining);
+                                    showToast(`Used "${f.name}" as Reference Format ONLY (removed its personal text)!`);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-[11px] font-semibold text-emerald-800 transition"
+                                  title="Uploaded a friend's/senior's CV here by mistake? Click to copy ONLY its layout/format and discard its personal details!"
+                                >
+                                  <Sliders className="w-3 h-3" />
+                                  Use as Format Only
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleTriggerReplaceCvFile(f.id)}
@@ -4992,6 +5102,7 @@ export default function LeafCVStudio() {
                       className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
                     >
                       <option value="disc">• Solid Dot</option>
+                      <option value="circle">◦ Hollow Circle</option>
                       <option value="dash">– Clean Dash</option>
                       <option value="arrow">▸ Arrow</option>
                       <option value="square">▪ Square</option>

@@ -198,7 +198,9 @@ function FlexibleSingleColumnPreview({
       : 'mt-3.5';
 
   const listMarkerClass =
-    fmt.bulletStyle === 'dash'
+    fmt.bulletStyle === 'circle'
+      ? 'list-[circle] pl-5'
+      : fmt.bulletStyle === 'dash'
       ? "list-none pl-4 [&>li]:relative [&>li]:before:content-['–'] [&>li]:before:absolute [&>li]:before:-left-3.5 [&>li]:before:text-slate-600"
       : fmt.bulletStyle === 'arrow'
       ? "list-none pl-4 [&>li]:relative [&>li]:before:content-['▸'] [&>li]:before:absolute [&>li]:before:-left-3.5 [&>li]:before:text-slate-600"
@@ -207,6 +209,18 @@ function FlexibleSingleColumnPreview({
       : 'list-disc pl-5';
 
   const rulePx = fmt.ruleThickness === 'thin' ? 1 : fmt.ruleThickness === 'thick' ? 3 : 2;
+  const toTitleCaseName = (rawName: string) => {
+    if (!rawName) return rawName;
+    if (rawName !== rawName.toUpperCase()) return rawName;
+    return rawName
+      .toLowerCase()
+      .replace(/\b([a-z])([a-z]*)/g, (_, first: string, rest: string) =>
+        rest.length === 0 ? first.toUpperCase() : first.toUpperCase() + rest
+      );
+  };
+  const displayFullName =
+    fmt.nameCase === 'titlecase' ? toTitleCaseName(b.fullName || 'Your Full Name') : b.fullName || 'YOUR FULL NAME';
+  const headingCaseClass = fmt.headingCase === 'titlecase' ? 'text-[14.5px] font-bold tracking-normal normal-case' : 'text-[13.5px] uppercase tracking-wider font-semibold';
 
   const sectionWrapClass = (secId: PreviewFocusSection) =>
     editable
@@ -256,13 +270,15 @@ function FlexibleSingleColumnPreview({
           <InlineEditable
             tag="h1"
             editable={editable}
-            value={b.fullName || 'YOUR FULL NAME'}
+            value={displayFullName}
             onFocusSection={focusBasics}
             onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, fullName: v } }))}
             style={{ color: accent }}
-            className="text-[26px] font-bold tracking-wide uppercase leading-tight block"
+            className={`text-[26px] font-bold leading-tight block ${
+              fmt.nameCase === 'titlecase' ? 'tracking-normal normal-case' : 'tracking-wide uppercase'
+            }`}
           />
-          {(b.collegeOrTitle || editable) && (
+          {!fmt.hideCollegeSubtitle && (b.collegeOrTitle || editable) && (
             <InlineEditable
               tag="div"
               editable={editable}
@@ -344,13 +360,13 @@ function FlexibleSingleColumnPreview({
           <InlineEditable
             tag="h1"
             editable={editable}
-            value={b.fullName || 'YOUR FULL NAME'}
+            value={displayFullName}
             onFocusSection={focusBasics}
             onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, fullName: v } }))}
             style={{ color: cv.template === 'awesome-cv' ? accent : '#141414' }}
             className="text-[27px] font-semibold tracking-tight leading-tight mb-1.5 block"
           />
-          {(b.collegeOrTitle || editable) && (
+          {!fmt.hideCollegeSubtitle && (b.collegeOrTitle || editable) && (
             <InlineEditable
               tag="div"
               editable={editable}
@@ -525,7 +541,7 @@ function FlexibleSingleColumnPreview({
       return (
         <div className="mb-1.5">
           <div className="flex items-center justify-between pb-0.5">
-            <h2 style={{ color: accent }} className="text-[13.5px] uppercase tracking-wider font-semibold">
+            <h2 style={{ color: accent }} className={headingCaseClass}>
               {titleEl}
             </h2>
             {actionBtns}
@@ -541,7 +557,7 @@ function FlexibleSingleColumnPreview({
       return (
         <div className="mb-1.5">
           <div className="flex items-center justify-between pb-0.5">
-            <h2 style={{ color: accent }} className="text-[13.5px] uppercase tracking-wider font-semibold">
+            <h2 style={{ color: accent }} className={headingCaseClass}>
               {titleEl}
             </h2>
             {actionBtns}
@@ -923,62 +939,124 @@ function FlexibleSingleColumnPreview({
               </table>
             </div>
           ) : (
-            <div className="space-y-1.5">
+            <div className={fmt.educationStyle === 'stacked' ? 'space-y-2' : 'space-y-1.5'}>
               {cv.education.map((edu) => (
                 <div key={edu.id}>
-                  <div className="flex flex-wrap justify-between items-baseline gap-2">
-                    <InlineEditable
-                      editable={editable}
-                      value={edu.degree}
-                      onFocusSection={() => onSelectSection?.('education')}
-                      onChange={(v) =>
-                        onChangeCv?.((p) => ({
-                          ...p,
-                          education: p.education.map((x) => (x.id === edu.id ? { ...x, degree: v } : x)),
-                        }))
-                      }
-                      className="font-semibold text-[#141414]"
-                    />
-                    <span className="text-right text-[#222]">
-                      <InlineEditable
-                        editable={editable}
-                        value={edu.institution}
-                        onFocusSection={() => onSelectSection?.('education')}
-                        onChange={(v) =>
-                          onChangeCv?.((p) => ({
-                            ...p,
-                            education: p.education.map((x) => (x.id === edu.id ? { ...x, institution: v } : x)),
-                          }))
-                        }
-                      />{' '}
-                      |{' '}
-                      <InlineEditable
-                        editable={editable}
-                        value={edu.period}
-                        onFocusSection={() => onSelectSection?.('education')}
-                        onChange={(v) =>
-                          onChangeCv?.((p) => ({
-                            ...p,
-                            education: p.education.map((x) => (x.id === edu.id ? { ...x, period: v } : x)),
-                          }))
-                        }
-                      />{' '}
-                      |{' '}
-                      <strong className="font-bold">
+                  {fmt.educationStyle === 'stacked' ? (
+                    <>
+                      <div className="flex flex-wrap justify-between items-baseline gap-2">
                         <InlineEditable
                           editable={editable}
-                          value={edu.score}
+                          value={edu.institution}
                           onFocusSection={() => onSelectSection?.('education')}
                           onChange={(v) =>
                             onChangeCv?.((p) => ({
                               ...p,
-                              education: p.education.map((x) => (x.id === edu.id ? { ...x, score: v } : x)),
+                              education: p.education.map((x) => (x.id === edu.id ? { ...x, institution: v } : x)),
+                            }))
+                          }
+                          className="font-bold text-[#141414]"
+                        />
+                        <InlineEditable
+                          editable={editable}
+                          value={edu.period}
+                          onFocusSection={() => onSelectSection?.('education')}
+                          onChange={(v) =>
+                            onChangeCv?.((p) => ({
+                              ...p,
+                              education: p.education.map((x) => (x.id === edu.id ? { ...x, period: v } : x)),
+                            }))
+                          }
+                          className="text-right text-[#222]"
+                        />
+                      </div>
+                      <div className="text-[#1c1c1c]">
+                        <InlineEditable
+                          editable={editable}
+                          value={edu.degree}
+                          onFocusSection={() => onSelectSection?.('education')}
+                          onChange={(v) =>
+                            onChangeCv?.((p) => ({
+                              ...p,
+                              education: p.education.map((x) => (x.id === edu.id ? { ...x, degree: v } : x)),
                             }))
                           }
                         />
-                      </strong>
-                    </span>
-                  </div>
+                        {(edu.score?.trim() || editable) && (
+                          <>
+                            <span> — </span>
+                            <strong className="font-bold">
+                              <InlineEditable
+                                editable={editable}
+                                value={edu.score}
+                                onFocusSection={() => onSelectSection?.('education')}
+                                onChange={(v) =>
+                                  onChangeCv?.((p) => ({
+                                    ...p,
+                                    education: p.education.map((x) => (x.id === edu.id ? { ...x, score: v } : x)),
+                                  }))
+                                }
+                              />
+                            </strong>
+                          </>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex flex-wrap justify-between items-baseline gap-2">
+                      <InlineEditable
+                        editable={editable}
+                        value={edu.degree}
+                        onFocusSection={() => onSelectSection?.('education')}
+                        onChange={(v) =>
+                          onChangeCv?.((p) => ({
+                            ...p,
+                            education: p.education.map((x) => (x.id === edu.id ? { ...x, degree: v } : x)),
+                          }))
+                        }
+                        className="font-semibold text-[#141414]"
+                      />
+                      <span className="text-right text-[#222]">
+                        <InlineEditable
+                          editable={editable}
+                          value={edu.institution}
+                          onFocusSection={() => onSelectSection?.('education')}
+                          onChange={(v) =>
+                            onChangeCv?.((p) => ({
+                              ...p,
+                              education: p.education.map((x) => (x.id === edu.id ? { ...x, institution: v } : x)),
+                            }))
+                          }
+                        />{' '}
+                        |{' '}
+                        <InlineEditable
+                          editable={editable}
+                          value={edu.period}
+                          onFocusSection={() => onSelectSection?.('education')}
+                          onChange={(v) =>
+                            onChangeCv?.((p) => ({
+                              ...p,
+                              education: p.education.map((x) => (x.id === edu.id ? { ...x, period: v } : x)),
+                            }))
+                          }
+                        />{' '}
+                        |{' '}
+                        <strong className="font-bold">
+                          <InlineEditable
+                            editable={editable}
+                            value={edu.score}
+                            onFocusSection={() => onSelectSection?.('education')}
+                            onChange={(v) =>
+                              onChangeCv?.((p) => ({
+                                ...p,
+                                education: p.education.map((x) => (x.id === edu.id ? { ...x, score: v } : x)),
+                              }))
+                            }
+                          />
+                        </strong>
+                      </span>
+                    </div>
+                  )}
                   {(edu.details || []).some((d) => d.trim()) && (
                     <ul className={`${listMarkerClass} mt-0.5 space-y-0.5 text-[11.8px] text-[#333]`}>
                       {(edu.details || []).map((d, idx) =>
@@ -1230,7 +1308,7 @@ function FlexibleSingleColumnPreview({
                         }
                         className="font-bold"
                       />
-                      {(p.techStack || editable) && (
+                      {fmt.projectTechStyle !== 'tools-bullet' && (p.techStack || editable) && (
                         <>
                           <span className="mx-1.5 text-gray-400">|</span>
                           <InlineEditable
@@ -1371,6 +1449,23 @@ function FlexibleSingleColumnPreview({
                         </li>
                       )
                     )}
+                    {fmt.projectTechStyle === 'tools-bullet' && (p.techStack?.trim() || editable) && (
+                      <li>
+                        <span>Tools Used: </span>
+                        <InlineEditable
+                          editable={editable}
+                          placeholder="Python, React, FastAPI..."
+                          value={p.techStack}
+                          onFocusSection={() => onSelectSection?.('projects')}
+                          onChange={(v) =>
+                            onChangeCv?.((prev) => ({
+                              ...prev,
+                              projects: prev.projects.map((x) => (x.id === p.id ? { ...x, techStack: v } : x)),
+                            }))
+                          }
+                        />
+                      </li>
+                    )}
                   </ul>
                 </div>
               );
@@ -1458,10 +1553,10 @@ function FlexibleSingleColumnPreview({
             'Add Achievement',
             () => hideBuiltinSection('achievements')
           )}
-          <div className="space-y-2">
-            {cv.achievements.map((a) => (
-              <div key={a.id}>
-                <div className="flex justify-between items-baseline gap-2">
+          {fmt.bulletStyle === 'circle' ? (
+            <ul className={`${listMarkerClass} space-y-1.5`}>
+              {cv.achievements.map((a) => (
+                <li key={a.id}>
                   <InlineEditable
                     editable={editable}
                     value={a.title}
@@ -1475,81 +1570,154 @@ function FlexibleSingleColumnPreview({
                     className="font-bold"
                   />
                   {a.subtitleOrDate?.trim() && (
+                    <>
+                      {' '}
+                      (
+                      <InlineEditable
+                        editable={editable}
+                        value={a.subtitleOrDate}
+                        onFocusSection={() => onSelectSection?.('achievements')}
+                        onChange={(v) =>
+                          onChangeCv?.((p) => ({
+                            ...p,
+                            achievements: p.achievements.map((x) => (x.id === a.id ? { ...x, subtitleOrDate: v } : x)),
+                          }))
+                        }
+                      />
+                      )
+                    </>
+                  )}
+                  {(a.description.trim() || editable) && (
+                    <>
+                      <span>: </span>
+                      <InlineEditable
+                        editable={editable}
+                        placeholder="Achievement description..."
+                        value={a.description}
+                        onFocusSection={() => onSelectSection?.('achievements')}
+                        onChange={(v) =>
+                          onChangeCv?.((p) => ({
+                            ...p,
+                            achievements: p.achievements.map((x) => (x.id === a.id ? { ...x, description: v } : x)),
+                          }))
+                        }
+                        className="text-[#222]"
+                      />
+                    </>
+                  )}
+                  {a.linkUrl && (
+                    <>
+                      {' '}
+                      (
+                      <a
+                        href={cleanUrl(a.linkUrl)}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ color: accent }}
+                        className="hover:underline"
+                      >
+                        Link
+                      </a>
+                      )
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="space-y-2">
+              {cv.achievements.map((a) => (
+                <div key={a.id}>
+                  <div className="flex justify-between items-baseline gap-2">
                     <InlineEditable
                       editable={editable}
-                      value={a.subtitleOrDate}
+                      value={a.title}
                       onFocusSection={() => onSelectSection?.('achievements')}
                       onChange={(v) =>
                         onChangeCv?.((p) => ({
                           ...p,
-                          achievements: p.achievements.map((x) => (x.id === a.id ? { ...x, subtitleOrDate: v } : x)),
+                          achievements: p.achievements.map((x) => (x.id === a.id ? { ...x, title: v } : x)),
                         }))
                       }
-                      className="text-[11.5px] italic text-[#444] shrink-0"
+                      className="font-bold"
                     />
+                    {a.subtitleOrDate?.trim() && (
+                      <InlineEditable
+                        editable={editable}
+                        value={a.subtitleOrDate}
+                        onFocusSection={() => onSelectSection?.('achievements')}
+                        onChange={(v) =>
+                          onChangeCv?.((p) => ({
+                            ...p,
+                            achievements: p.achievements.map((x) => (x.id === a.id ? { ...x, subtitleOrDate: v } : x)),
+                          }))
+                        }
+                        className="text-[11.5px] italic text-[#444] shrink-0"
+                      />
+                    )}
+                  </div>
+                  {(a.description.trim() || editable) && (
+                    <p className="pl-3.5 text-[#222] mt-0.5">
+                      <InlineEditable
+                        editable={editable}
+                        placeholder="Achievement description..."
+                        value={a.description}
+                        onFocusSection={() => onSelectSection?.('achievements')}
+                        onChange={(v) =>
+                          onChangeCv?.((p) => ({
+                            ...p,
+                            achievements: p.achievements.map((x) => (x.id === a.id ? { ...x, description: v } : x)),
+                          }))
+                        }
+                      />
+                      {a.linkUrl && (
+                        <>
+                          {' '}
+                          (
+                          <a
+                            href={cleanUrl(a.linkUrl)}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: accent }}
+                            className="hover:underline"
+                          >
+                            Link
+                          </a>
+                          )
+                        </>
+                      )}
+                    </p>
+                  )}
+                  {(a.bullets || []).some((bl) => bl.trim()) && (
+                    <ul className="list-disc pl-7 mt-0.5 space-y-0.5">
+                      {(a.bullets || []).map((bl, idx) =>
+                        !editable && !bl.trim() ? null : (
+                          <li key={idx}>
+                            <InlineEditable
+                              tag="div"
+                              editable={editable}
+                              value={bl}
+                              onFocusSection={() => onSelectSection?.('achievements')}
+                              onChange={(v) =>
+                                onChangeCv?.((p) => ({
+                                  ...p,
+                                  achievements: p.achievements.map((x) =>
+                                    x.id === a.id
+                                      ? { ...x, bullets: (x.bullets || []).map((it, i) => (i === idx ? v : it)) }
+                                      : x
+                                  ),
+                                }))
+                              }
+                            />
+                          </li>
+                        )
+                      )}
+                    </ul>
                   )}
                 </div>
-                {(a.description.trim() || editable) && (
-                  <p className="pl-3.5 text-[#222] mt-0.5">
-                    <InlineEditable
-                      editable={editable}
-                      placeholder="Achievement description..."
-                      value={a.description}
-                      onFocusSection={() => onSelectSection?.('achievements')}
-                      onChange={(v) =>
-                        onChangeCv?.((p) => ({
-                          ...p,
-                          achievements: p.achievements.map((x) => (x.id === a.id ? { ...x, description: v } : x)),
-                        }))
-                      }
-                    />
-                    {a.linkUrl && (
-                      <>
-                        {' '}
-                        (
-                        <a
-                          href={cleanUrl(a.linkUrl)}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: accent }}
-                          className="hover:underline"
-                        >
-                          Link
-                        </a>
-                        )
-                      </>
-                    )}
-                  </p>
-                )}
-                {(a.bullets || []).some((bl) => bl.trim()) && (
-                  <ul className="list-disc pl-7 mt-0.5 space-y-0.5">
-                    {(a.bullets || []).map((bl, idx) =>
-                      !editable && !bl.trim() ? null : (
-                        <li key={idx}>
-                          <InlineEditable
-                            tag="div"
-                            editable={editable}
-                            value={bl}
-                            onFocusSection={() => onSelectSection?.('achievements')}
-                            onChange={(v) =>
-                              onChangeCv?.((p) => ({
-                                ...p,
-                                achievements: p.achievements.map((x) =>
-                                  x.id === a.id
-                                    ? { ...x, bullets: (x.bullets || []).map((it, i) => (i === idx ? v : it)) }
-                                    : x
-                                ),
-                              }))
-                            }
-                          />
-                        </li>
-                      )
-                    )}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       ) : null,
 
@@ -1654,7 +1822,9 @@ function TwoColumnPreview({
       ? 'p-[46px_50px]'
       : 'p-[36px_42px]';
   const listMarker2 =
-    fmt.bulletStyle === 'dash'
+    fmt.bulletStyle === 'circle'
+      ? 'list-[circle] pl-4'
+      : fmt.bulletStyle === 'dash'
       ? "list-['–_'] pl-4"
       : fmt.bulletStyle === 'arrow'
       ? "list-['▸_'] pl-4"

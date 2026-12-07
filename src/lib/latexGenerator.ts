@@ -84,6 +84,11 @@ export function resolveFormatConfig(cv: CVData): CustomFormatConfig {
   const optOverrides: Partial<CustomFormatConfig> = {
     ...(base.ruleThickness ? { ruleThickness: base.ruleThickness } : {}),
     ...(base.headerDivider !== undefined ? { headerDivider: base.headerDivider } : {}),
+    ...(base.nameCase ? { nameCase: base.nameCase } : {}),
+    ...(base.headingCase ? { headingCase: base.headingCase } : {}),
+    ...(base.educationStyle ? { educationStyle: base.educationStyle } : {}),
+    ...(base.projectTechStyle ? { projectTechStyle: base.projectTechStyle } : {}),
+    ...(base.hideCollegeSubtitle !== undefined ? { hideCollegeSubtitle: base.hideCollegeSubtitle } : {}),
     ...(base.fontSizeScale ? { fontSizeScale: base.fontSizeScale } : {}),
     ...(base.lineSpacing ? { lineSpacing: base.lineSpacing } : {}),
     ...(base.pageMargins ? { pageMargins: base.pageMargins } : {}),
@@ -297,18 +302,21 @@ function generateFlexibleSingleColumnLatex(cv: CVData, fmt: CustomFormatConfig, 
 
   const rulePt =
     fmt.ruleThickness === 'thin'
-      ? '0.7pt'
+      ? '0.45pt'
       : fmt.ruleThickness === 'thick'
       ? '2.6pt'
       : fmt.sectionRule === 'thin-line'
-      ? '0.9pt'
+      ? '0.8pt'
       : '1.8pt';
+
+  const headingFontCmd =
+    fmt.headingCase === 'titlecase' ? '\\large\\bfseries\\color{AccentColor}' : '\\large\\scshape\\bfseries\\color{AccentColor}';
 
   let sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{2pt}{\\color{RuleGray}\\titlerule[${rulePt}]}]`;
   if (fmt.sectionRule === 'thin-line') {
-    sectionTitleFormat = `\\titleformat{\\section}{\\large\\scshape\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{1pt}{\\color{AccentColor}\\titlerule[${rulePt}]}]`;
+    sectionTitleFormat = `\\titleformat{\\section}{${headingFontCmd}}{}{0em}{}[\\vspace{1pt}{\\color{AccentColor}\\titlerule[${rulePt}]}]`;
   } else if (fmt.sectionRule === 'double-line') {
-    sectionTitleFormat = `\\titleformat{\\section}{\\large\\scshape\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{1pt}{\\color{AccentColor}\\titlerule[0.8pt]}\\vspace{1.6pt}{\\color{AccentColor}\\titlerule[0.8pt]}]`;
+    sectionTitleFormat = `\\titleformat{\\section}{${headingFontCmd}}{}{0em}{}[\\vspace{1pt}{\\color{AccentColor}\\titlerule[0.8pt]}\\vspace{1.6pt}{\\color{AccentColor}\\titlerule[0.8pt]}]`;
   } else if (fmt.sectionRule === 'dashed-line') {
     sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}[\\vspace{2pt}{\\color{AccentColor}\\titlerule*[0.5pc]{\\textbf{.}}}]`;
   } else if (fmt.sectionRule === 'accent-bar') {
@@ -332,11 +340,25 @@ function generateFlexibleSingleColumnLatex(cv: CVData, fmt: CustomFormatConfig, 
     hasLogoFile &&
     (cv.template !== 'campus-emblem' || b.showLogo);
 
+  const formatLatexName = (rawName: string) => {
+    if (!rawName) return '';
+    if (fmt.nameCase === 'titlecase' && rawName === rawName.toUpperCase()) {
+      return rawName
+        .toLowerCase()
+        .replace(/\b([a-z])([a-z]*)/g, (_, f: string, r: string) =>
+          r.length === 0 ? f.toUpperCase() : f.toUpperCase() + r
+        );
+    }
+    return rawName;
+  };
+  const displayLatexName = escapeLatex(formatLatexName(b.fullName));
+  const showCollegeSubtitle = Boolean(b.collegeOrTitle && !fmt.hideCollegeSubtitle);
+
   let headerTex = '';
   if (fmt.headerAlign === 'center' && !useLogo) {
     headerTex = `\\begin{center}
-  {\\fontsize{22}{26}\\selectfont\\textbf{\\textcolor{AccentColor}{${escapeLatex(b.fullName)}}}}\\\\[4pt]
-  ${b.collegeOrTitle ? `{\\normalsize ${escapeLatex(b.collegeOrTitle)}}\\\\[3pt]\n  ` : ''}{\\small ${[
+  {\\fontsize{22}{26}\\selectfont\\textbf{\\textcolor{AccentColor}{${displayLatexName}}}}\\\\[4pt]
+  ${showCollegeSubtitle ? `{\\normalsize ${escapeLatex(b.collegeOrTitle)}}\\\\[3pt]\n  ` : ''}{\\small ${[
       ...contact1,
       contact2,
     ]
@@ -345,8 +367,8 @@ function generateFlexibleSingleColumnLatex(cv: CVData, fmt: CustomFormatConfig, 
 \\end{center}`;
   } else {
     headerTex = `${useLogo ? '\\begin{minipage}[c]{0.74\\textwidth}' : '\\begin{minipage}[c]{\\textwidth}'}
-  {\\fontsize{22}{26}\\selectfont\\textbf{${escapeLatex(b.fullName)}}}\\\\[6pt]
-  ${b.collegeOrTitle ? `{\\normalsize ${escapeLatex(b.collegeOrTitle)}}\\\\[3pt]\n  ` : ''}{\\small
+  {\\fontsize{22}{26}\\selectfont\\textbf{${displayLatexName}}}\\\\[6pt]
+  ${showCollegeSubtitle ? `{\\normalsize ${escapeLatex(b.collegeOrTitle)}}\\\\[3pt]\n  ` : ''}{\\small
     ${contact1.join(' \\textemdash\\ ')}${contact2 ? `\\\\[2pt]\n    ${contact2}` : ''}${
       extraDetailsTex ? `\\\\[2pt]\n    {\\footnotesize ${extraDetailsTex}}` : ''
     }
@@ -399,10 +421,13 @@ ${cv.education
             .map((d) => `  \\item ${escapeLatex(d)}`)
             .join('\n')}\n\\end{itemize}`
         : '';
-    return `\\begin{tabularx}{\\textwidth}{@{} l >{\\raggedleft\\arraybackslash}X @{}}
+    return fmt.educationStyle === 'stacked'
+      ? `\\noindent\\textbf{${escapeLatex(e.institution)}} \\hfill ${escapeLatex(e.period)}\\\\[1pt]
+${escapeLatex(e.degree)}${e.score?.trim() ? ` \\textemdash\\ \\textbf{${escapeLatex(e.score)}}` : ''}\\par\\vspace{3pt}${bulletTex}`
+      : `\\begin{tabularx}{\\textwidth}{@{} l >{\\raggedleft\\arraybackslash}X @{}}
   \\textbf{${escapeLatex(e.degree)}} & ${escapeLatex(e.institution)} \\textbar\\ ${escapeLatex(
-      e.period
-    )} \\textbar\\ \\textbf{${escapeLatex(e.score)}} \\\\[2pt]
+          e.period
+        )} \\textbar\\ \\textbf{${escapeLatex(e.score)}} \\\\[2pt]
 \\end{tabularx}${bulletTex}`;
   })
   .join('\n')}
@@ -447,13 +472,20 @@ ${cv.education
                   links.push(`\\extlink{${cleanUrl(exL.url)}}{${escapeLatex(exL.label.trim())}}`);
                 }
               }
-              const bullets = p.bullets
-                .filter((bl) => bl.trim())
-                .map((bl) => `  \\item ${escapeLatex(bl)}`)
-                .join('\n');
-              return `\\projectitem{${escapeLatex(p.title)}}{${escapeLatex(p.techStack)}}{\\small ${links.join(
-                ' \\textbar\\ '
-              )}}${
+              const bulletItems = p.bullets.filter((bl) => bl.trim()).map((bl) => `  \\item ${escapeLatex(bl)}`);
+              if (fmt.projectTechStyle === 'tools-bullet' && p.techStack?.trim()) {
+                bulletItems.push(`  \\item Tools Used: ${escapeLatex(p.techStack.trim())}`);
+              }
+              const bullets = bulletItems.join('\n');
+              const headerLine =
+                fmt.projectTechStyle === 'tools-bullet' || !p.techStack?.trim()
+                  ? `\\vspace{2pt}\n{\\normalsize\\textbf{${escapeLatex(p.title)}}${
+                      links.length ? ` \\hfill {\\small ${links.join(' \\textbar\\ ')}}` : ''
+                    }}\\par\n\\vspace{1.5pt}`
+                  : `\\projectitem{${escapeLatex(p.title)}}{${escapeLatex(p.techStack)}}{\\small ${links.join(
+                      ' \\textbar\\ '
+                    )}}`;
+              return `${headerLine}${
                 bullets
                   ? `\n\\begin{itemize}[leftmargin=0.22in, topsep=1pt, itemsep=1.5pt, parsep=0pt]\n  \\small\n${bullets}\n\\end{itemize}`
                   : ''
@@ -474,25 +506,34 @@ ${cv.skills.map((s) => `  \\textbf{${escapeLatex(s.category)}:} & ${escapeLatex(
 
     achievements:
       !isSectionHidden(cv, 'achievements') && cv.achievements.length > 0
-        ? `\\section*{${escapeLatex(getSectionHeading(cv, 'achievements', 'Achievements & Leadership'))}}\n` +
-          cv.achievements
-            .map((a) => {
-              const linkSuffix = a.linkUrl ? ` (\\extlink{${cleanUrl(a.linkUrl)}}{Link})` : '';
-              const dateMeta = a.subtitleOrDate?.trim()
-                ? ` \\hfill {\\small\\textit{${escapeLatex(a.subtitleOrDate.trim())}}}`
-                : '';
-              const subBullets = (a.bullets || []).filter((bItem) => bItem.trim());
-              const subBulletTex =
-                subBullets.length > 0
-                  ? `\n\\begin{itemize}[leftmargin=0.22in, topsep=1pt, itemsep=1pt, parsep=0pt]\n  \\small\n${subBullets
-                      .map((bItem) => `  \\item ${escapeLatex(bItem)}`)
-                      .join('\n')}\n\\end{itemize}`
+        ? fmt.bulletStyle === 'circle'
+          ? `\\section*{${escapeLatex(getSectionHeading(cv, 'achievements', 'Achievements & Leadership'))}}\n\\begin{itemize}[leftmargin=0.22in, topsep=1pt, itemsep=2pt, parsep=0pt]\n  \\small\n${cv.achievements
+              .map((a) => {
+                const linkSuffix = a.linkUrl ? ` (\\extlink{${cleanUrl(a.linkUrl)}}{Link})` : '';
+                const dateMeta = a.subtitleOrDate?.trim() ? ` (${escapeLatex(a.subtitleOrDate.trim())})` : '';
+                const descPart = a.description?.trim() ? `: ${escapeLatex(a.description.trim())}` : '';
+                return `  \\item \\textbf{${escapeLatex(a.title)}}${dateMeta}${descPart}${linkSuffix}`;
+              })
+              .join('\n')}\n\\end{itemize}`
+          : `\\section*{${escapeLatex(getSectionHeading(cv, 'achievements', 'Achievements & Leadership'))}}\n` +
+            cv.achievements
+              .map((a) => {
+                const linkSuffix = a.linkUrl ? ` (\\extlink{${cleanUrl(a.linkUrl)}}{Link})` : '';
+                const dateMeta = a.subtitleOrDate?.trim()
+                  ? ` \\hfill {\\small\\textit{${escapeLatex(a.subtitleOrDate.trim())}}}`
                   : '';
-              return `\\achievementitem{${escapeLatex(a.title)}${dateMeta}}{%
+                const subBullets = (a.bullets || []).filter((bItem) => bItem.trim());
+                const subBulletTex =
+                  subBullets.length > 0
+                    ? `\n\\begin{itemize}[leftmargin=0.22in, topsep=1pt, itemsep=1pt, parsep=0pt]\n  \\small\n${subBullets
+                        .map((bItem) => `  \\item ${escapeLatex(bItem)}`)
+                        .join('\n')}\n\\end{itemize}`
+                    : '';
+                return `\\achievementitem{${escapeLatex(a.title)}${dateMeta}}{%
   ${escapeLatex(a.description)}${linkSuffix}
 }${subBulletTex}`;
-            })
-            .join('\n')
+              })
+              .join('\n')
         : '',
 
     competencies:
@@ -520,7 +561,9 @@ ${cv.skills.map((s) => `  \\textbf{${escapeLatex(s.category)}:} & ${escapeLatex(
     .join('\n\n');
 
   const bulletLatexLabel =
-    fmt.bulletStyle === 'dash'
+    fmt.bulletStyle === 'circle'
+      ? '$\\circ$'
+      : fmt.bulletStyle === 'dash'
       ? '\\textendash'
       : fmt.bulletStyle === 'arrow'
       ? '$\\triangleright$'

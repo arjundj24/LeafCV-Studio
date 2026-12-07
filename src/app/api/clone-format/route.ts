@@ -165,11 +165,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       sourceType: isImage ? 'reference-image' : 'reference-pdf',
       summary: `Cloned "${first.name}": ${finalFmt.layoutColumns === 'two-left' ? '2-Column' : '1-Column'}, ${
-        finalFmt.headerAlign === 'split-logo' ? 'Split Header + Logo' : finalFmt.headerAlign
-      }, ${finalFmt.fontFamily === 'sans' ? 'Sans-Serif' : 'Serif'}, Sections: ${finalFmt.sectionOrder.slice(0, 5).join(' → ')}${
+        finalFmt.headerAlign === 'split-logo'
+          ? 'Split Header + Logo'
+          : finalFmt.headerAlign === 'center'
+          ? 'Centered Header'
+          : 'Left Header'
+      }, ${finalFmt.fontFamily === 'sans' ? 'Sans-Serif' : 'Serif'}, ${
+        finalFmt.headingCase === 'titlecase' ? 'Title-Case Headings' : 'Uppercase Headings'
+      }, Sections: ${finalFmt.sectionOrder.slice(0, 5).join(' → ')}${
         result.extractedLogoDataUrl ? ' (+ Extracted College Logo!)' : ''
       }`,
       detectedFormat: finalFmt,
+      detectedSectionTitles: result.detectedSectionTitles || {},
+      absentBuiltinSections: result.absentBuiltinSections || [],
       extractedLogoDataUrl: result.extractedLogoDataUrl,
       extractedData: upgradedExtracted,
     });

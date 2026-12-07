@@ -27,10 +27,15 @@ export interface CustomFormatConfig {
   sectionRule: 'thick-gray' | 'thin-line' | 'double-line' | 'dashed-line' | 'accent-bar' | 'shaded-box' | 'none';
   ruleThickness?: 'thin' | 'medium' | 'thick';
   headerDivider?: boolean; // Optional horizontal rule directly below header block
+  nameCase?: 'uppercase' | 'titlecase'; // 'ARJUN DEV J' vs 'Arjun Dev J'
+  headingCase?: 'uppercase' | 'titlecase'; // 'INTRODUCTION' vs 'Introduction'
+  educationStyle?: 'inline' | 'stacked'; // Single-line campus row vs RenderCV stacked Institution/Date + Degree/Score
+  projectTechStyle?: 'inline' | 'tools-bullet'; // 'Title | Tech Stack' vs '◦ Tools Used: Tech Stack'
+  hideCollegeSubtitle?: boolean; // Classic RenderCV / Jake centered header without college subtitle under name
   fontSizeScale?: 'small' | 'normal' | 'large'; // 9pt / 10pt / 11pt fine-tuning
   lineSpacing?: 'tight' | 'normal' | 'relaxed'; // 1.25 / 1.45 / 1.65 line height
   pageMargins?: 'narrow' | 'standard' | 'wide'; // 0.45in / 0.62in / 0.8in margins
-  bulletStyle?: 'disc' | 'dash' | 'arrow' | 'square'; // • / – / ▸ / ▪
+  bulletStyle?: 'disc' | 'circle' | 'dash' | 'arrow' | 'square'; // • / ◦ / – / ▸ / ▪
   density: 'compact' | 'balanced' | 'spacious';
   sectionOrder: SectionKey[];
   importedCustomTex?: string;
