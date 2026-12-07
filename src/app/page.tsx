@@ -587,19 +587,38 @@ export default function LeafCVStudio() {
   useEffect(() => {
     try {
       localStorage.setItem('leafcv_state_v2', JSON.stringify(cv));
-      const cleanTitle = getCleanResumeBaseName();
-      document.title = cleanTitle;
-      let titleEl = document.querySelector('head > title');
-      if (!titleEl) {
-        titleEl = document.createElement('title');
-        document.head.appendChild(titleEl);
-      }
-      titleEl.textContent = cleanTitle;
     } catch {
       // ignore
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cv]);
+
+  // Keep Google's SEO page title intact on Step 1 & Step 2, while cleanly switching <title> to the placement PDF filename during Step 3 / Ctrl+P printing!
+  useEffect(() => {
+    const seoTitle = 'LeafCV Studio — Free Overleaf LaTeX Resume Builder & ATS Checker for Students';
+    const setHeadTitle = (t: string) => {
+      document.title = t;
+      const el = document.querySelector('head > title');
+      if (el) el.textContent = t;
+    };
+
+    if (step === 'export') {
+      setHeadTitle(getCleanResumeBaseName());
+    } else {
+      setHeadTitle(seoTitle);
+    }
+
+    const onBeforePrint = () => setHeadTitle(getCleanResumeBaseName());
+    const onAfterPrint = () => {
+      if (step !== 'export') setHeadTitle(seoTitle);
+    };
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, cv.basics.fullName, cv.basics.extraDetails]);
 
   // Live A4 1-Page Height Observer (Standard A4 at 96dpi = 1122px; >1140px spills onto Page 2!)
   useEffect(() => {
