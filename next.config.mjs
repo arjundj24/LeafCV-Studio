@@ -1,7 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   experimental: {
-    serverComponentsExternalPackages: ['pdf-parse', 'tesseract.js'],
+    serverComponentsExternalPackages: ['pdf-parse', 'tesseract.js', 'jpeg-js', 'pngjs'],
   },
   async headers() {
     return [

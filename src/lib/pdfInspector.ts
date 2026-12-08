@@ -532,11 +532,12 @@ function levenshtein(a: string, b: string): number {
 
 /**
  * Normalizes spaced uppercase headers ("W O R K  E X P E R I E N C E"), numbered headers ("1. EDUCATION"),
+ * OCR-garbled section icons ("£ SKILLS", "£3 PROFESSIONAL EXPERIENCE", "© LANGUAGES", "5 EDUCATION"),
  * and decorative bullets/colons!
  */
 function normalizeHeaderCandidate(line: string): string {
   const trimmed = line
-    .replace(/^(?:\d+[\.\)]\s*|[•▪▸►★☆❖➤\-–—]+\s*)/, '')
+    .replace(/^(?:\d+[\.\)]\s*|[£©®™§¤¥¢°«»+=<>()\[\]{}0-9]{1,3}\s+|[•▪▸►★☆❖➤\-–—]+\s*)/, '')
     .replace(/[:|•\-–—]+$/g, '')
     .trim();
   if (/^(?:[A-Z]\s+){3,}[A-Z]$/.test(trimmed)) {
@@ -871,9 +872,257 @@ function extractLargestPageImageFromPdf(buf: Buffer): Buffer | null {
   return bestJpeg;
 }
 
+interface DecodedPixels {
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+function decodeImageBufferPixels(buf: Buffer): DecodedPixels | null {
+  try {
+    // PNG magic bytes: 89 50 4E 47
+    if (buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { PNG } = require('pngjs');
+      const png = PNG.sync.read(buf);
+      return { width: png.width, height: png.height, data: png.data };
+    }
+    // JPEG magic bytes: FF D8
+    if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const jpeg = require('jpeg-js');
+      const raw = jpeg.decode(buf, { useTArray: true, maxMemoryUsageInMB: 256 });
+      return { width: raw.width, height: raw.height, data: raw.data };
+    }
+  } catch {
+    // ignore unsupported formats (e.g. webp) and fall back gracefully
+  }
+  return null;
+}
+
+interface ImageVisualInspection {
+  width: number;
+  height: number;
+  dominantAccentColor: string | null;
+  hasLeftHeaderAvatar: boolean;
+  hasRightHeaderLogo: boolean;
+  hasDarkHeaderBanner: boolean;
+  hasLeftSidebarTint: boolean;
+  hasRightSidebarTint: boolean;
+  hasSidebarPillBoxes: boolean;
+  hasColoredContactBadges: boolean;
+  hasUnderlineSectionRule: boolean;
+  hasShadedSectionBanner: boolean;
+}
+
+function inspectImageVisualFeatures(buf: Buffer): ImageVisualInspection | null {
+  const px = decodeImageBufferPixels(buf);
+  if (!px || px.width < 200 || px.height < 200) return null;
+  const { width, height, data } = px;
+
+  // 0. Check if top header strip (y: 0.02h..0.16h) is a full-width dark/colored banner!
+  let bannerColoredOrDarkPx = 0;
+  let bannerTotalPx = 0;
+  for (let y = Math.floor(height * 0.02); y < Math.floor(height * 0.15); y += 3) {
+    for (let x = Math.floor(width * 0.15); x < Math.floor(width * 0.85); x += 4) {
+      bannerTotalPx++;
+      const i = (y * width + x) * 4;
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      if (lum < 215) bannerColoredOrDarkPx++;
+    }
+  }
+  const hasDarkHeaderBanner = bannerTotalPx > 0 && bannerColoredOrDarkPx / bannerTotalPx > 0.62;
+
+  // 1. Dominant non-neutral accent color (skip top-left & top-right photo/logo corners so skin/emblem tones never pollute!)
+  const colorCounts = new Map<string, number>();
+  const step = Math.max(1, Math.round(Math.min(width, height) / 480));
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      if (!hasDarkHeaderBanner && y < height * 0.22 && (x < width * 0.22 || x > width * 0.78)) continue;
+      const i = (y * width + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const sat = max === 0 ? 0 : (max - min) / max;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (sat > 0.22 && lum > 18 && lum < 228) {
+        const qr = Math.min(255, Math.round(r / 8) * 8);
+        const qg = Math.min(255, Math.round(g / 8) * 8);
+        const qb = Math.min(255, Math.round(b / 8) * 8);
+        const hex = `#${[qr, qg, qb].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+        colorCounts.set(hex, (colorCounts.get(hex) || 0) + 1);
+      }
+    }
+  }
+  let dominantAccentColor: string | null = null;
+  let topCount = 0;
+  colorCounts.forEach((cnt, hex) => {
+    if (cnt > topCount) {
+      topCount = cnt;
+      dominantAccentColor = hex;
+    }
+  });
+  // If header is a dark slate/charcoal banner (low saturation), grab the banner's actual dark hex!
+  if (!dominantAccentColor && hasDarkHeaderBanner) {
+    const cx = Math.floor(width * 0.75);
+    const cy = Math.floor(height * 0.06);
+    const ci = (cy * width + cx) * 4;
+    if (data[ci] < 200) {
+      dominantAccentColor = `#${[data[ci], data[ci + 1], data[ci + 2]]
+        .map((v) => v.toString(16).padStart(2, '0'))
+        .join('')
+        .toUpperCase()}`;
+    }
+  }
+  if (topCount < 18 && !hasDarkHeaderBanner) dominantAccentColor = null;
+
+  // 2. Top-left circular/square photo vs top-right logo/photo check (only when header background itself is white)
+  let nonWhiteTL = 0;
+  let totalTL = 0;
+  let nonWhiteTR = 0;
+  let totalTR = 0;
+  if (!hasDarkHeaderBanner) {
+    for (let y = Math.floor(height * 0.03); y < Math.floor(height * 0.19); y += 2) {
+      for (let x = Math.floor(width * 0.04); x < Math.floor(width * 0.19); x += 2) {
+        totalTL++;
+        const i = (y * width + x) * 4;
+        if (data[i] < 244 || data[i + 1] < 244 || data[i + 2] < 244) nonWhiteTL++;
+      }
+      for (let x = Math.floor(width * 0.81); x < Math.floor(width * 0.96); x += 2) {
+        totalTR++;
+        const i = (y * width + x) * 4;
+        if (data[i] < 244 || data[i + 1] < 244 || data[i + 2] < 244) nonWhiteTR++;
+      }
+    }
+  }
+  const tlRatio = totalTL > 0 ? nonWhiteTL / totalTL : 0;
+  const trRatio = totalTR > 0 ? nonWhiteTR / totalTR : 0;
+  const hasLeftHeaderAvatar = !hasDarkHeaderBanner && tlRatio > 0.28 && trRatio < 0.14;
+  const hasRightHeaderLogo = !hasDarkHeaderBanner && trRatio > 0.22 && tlRatio < 0.18;
+
+  // 2b. Check if left 32% or right 32% column has a tinted/shaded background (common in Canva / Resume.io / Zety templates!)
+  let tintedLeftPx = 0;
+  let tintedRightPx = 0;
+  let tintedCenterPx = 0;
+  let colSampleTotal = 0;
+  for (let y = Math.floor(height * 0.28); y < Math.floor(height * 0.88); y += 4) {
+    for (let dx = 0; dx < 12; dx++) {
+      colSampleTotal++;
+      const lx = Math.floor(width * (0.04 + dx * 0.02));
+      const cx = Math.floor(width * (0.42 + dx * 0.015));
+      const rx = Math.floor(width * (0.72 + dx * 0.02));
+      const li = (y * width + lx) * 4;
+      const ci = (y * width + cx) * 4;
+      const ri = (y * width + rx) * 4;
+      if (data[li] < 249 || data[li + 1] < 249 || data[li + 2] < 249) tintedLeftPx++;
+      if (data[ci] < 249 || data[ci + 1] < 249 || data[ci + 2] < 249) tintedCenterPx++;
+      if (data[ri] < 249 || data[ri + 1] < 249 || data[ri + 2] < 249) tintedRightPx++;
+    }
+  }
+  const leftBgRatio = colSampleTotal > 0 ? tintedLeftPx / colSampleTotal : 0;
+  const centerBgRatio = colSampleTotal > 0 ? tintedCenterPx / colSampleTotal : 0;
+  const rightBgRatio = colSampleTotal > 0 ? tintedRightPx / colSampleTotal : 0;
+  const hasLeftSidebarTint = leftBgRatio > 0.58 && centerBgRatio < 0.35;
+  const hasRightSidebarTint = rightBgRatio > 0.58 && centerBgRatio < 0.35;
+
+  // 3. Sidebar bordered skill pill boxes (check BOTH left 34% AND right 34% columns for two-left or two-right templates!)
+  let horizPillBordersLeft = 0;
+  let horizPillBordersRight = 0;
+  for (let y = Math.floor(height * 0.24); y < Math.floor(height * 0.80); y++) {
+    let runL = 0;
+    let maxRunL = 0;
+    for (let x = Math.floor(width * 0.04); x < Math.floor(width * 0.34); x++) {
+      const i = (y * width + x) * 4;
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      if (lum < 165) {
+        runL++;
+        if (runL > maxRunL) maxRunL = runL;
+      } else runL = 0;
+    }
+    if (maxRunL >= width * 0.09 && maxRunL <= width * 0.28) horizPillBordersLeft++;
+
+    let runR = 0;
+    let maxRunR = 0;
+    for (let x = Math.floor(width * 0.66); x < Math.floor(width * 0.96); x++) {
+      const i = (y * width + x) * 4;
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      if (lum < 165) {
+        runR++;
+        if (runR > maxRunR) maxRunR = runR;
+      } else runR = 0;
+    }
+    if (maxRunR >= width * 0.09 && maxRunR <= width * 0.28) horizPillBordersRight++;
+  }
+  const hasSidebarPillBoxes =
+    (!hasLeftSidebarTint && horizPillBordersLeft >= 10) || (!hasRightSidebarTint && horizPillBordersRight >= 10);
+
+  // 4. Colored contact icon badges in header row (saturated small icon squares in header area)
+  let satHeaderContactPx = 0;
+  if (!hasDarkHeaderBanner) {
+    for (let y = Math.floor(height * 0.07); y < Math.floor(height * 0.19); y += 2) {
+      for (let x = Math.floor(width * 0.05); x < Math.floor(width * 0.85); x += 2) {
+        if (hasLeftHeaderAvatar && x < width * 0.21) continue;
+        if (hasRightHeaderLogo && x > width * 0.79) continue;
+        const i = (y * width + x) * 4;
+        const max = Math.max(data[i], data[i + 1], data[i + 2]);
+        const min = Math.min(data[i], data[i + 1], data[i + 2]);
+        const sat = max === 0 ? 0 : (max - min) / max;
+        if (sat > 0.25 && max < 225 && max > 30) satHeaderContactPx++;
+      }
+    }
+  }
+  const hasColoredContactBadges = satHeaderContactPx >= 35;
+
+  // 5. Full-width colored underline vs thick shaded banner behind section headings
+  let coloredSectionRuleRows = 0;
+  let thickGrayOrTintedStripRows = 0;
+  for (let y = Math.floor(height * 0.20); y < Math.floor(height * 0.86); y++) {
+    let colorRun = 0;
+    let maxColorRun = 0;
+    let lightGrayRun = 0;
+    let maxLightGrayRun = 0;
+    for (let x = Math.floor(width * 0.08); x < Math.floor(width * 0.94); x++) {
+      const i = (y * width + x) * 4;
+      const max = Math.max(data[i], data[i + 1], data[i + 2]);
+      const min = Math.min(data[i], data[i + 1], data[i + 2]);
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      if (lum < 190 && max - min >= 12) {
+        colorRun++;
+        if (colorRun > maxColorRun) maxColorRun = colorRun;
+      } else colorRun = 0;
+
+      if (lum >= 210 && lum <= 242 && max - min <= 18) {
+        lightGrayRun++;
+        if (lightGrayRun > maxLightGrayRun) maxLightGrayRun = lightGrayRun;
+      } else lightGrayRun = 0;
+    }
+    if (maxColorRun >= width * 0.32) coloredSectionRuleRows++;
+    if (maxLightGrayRun >= width * 0.48) thickGrayOrTintedStripRows++;
+  }
+  const hasUnderlineSectionRule = coloredSectionRuleRows >= 2 && coloredSectionRuleRows <= Math.round(height * 0.06);
+  const hasShadedSectionBanner = thickGrayOrTintedStripRows >= Math.round(height * 0.025) && !hasLeftSidebarTint && !hasRightSidebarTint;
+
+  return {
+    width,
+    height,
+    dominantAccentColor,
+    hasLeftHeaderAvatar,
+    hasRightHeaderLogo,
+    hasDarkHeaderBanner,
+    hasLeftSidebarTint,
+    hasRightSidebarTint,
+    hasSidebarPillBoxes,
+    hasColoredContactBadges,
+    hasUnderlineSectionRule,
+    hasShadedSectionBanner,
+  };
+}
+
 /**
  * Inspects & extracts a CV directly from ANY Image file (PNG, JPG, JPEG, WEBP — e.g. screenshot, phone photo, Canva PNG export)
- * using spatial bounding-box OCR (`tesseract.js`) + confidence noise filtering + lenient semantic reconstruction!
+ * using true pixel inspection + spatial bounding-box OCR (`tesseract.js`) + column-aware line reconstruction!
  */
 export async function inspectAndExtractImage(
   imageBuffers: Buffer | Buffer[],
@@ -883,30 +1132,38 @@ export async function inspectAndExtractImage(
   const Tesseract = require('tesseract.js');
   const buffers = Array.isArray(imageBuffers) ? imageBuffers : [imageBuffers];
 
+  const firstPageVisual = buffers[0] ? inspectImageVisualFeatures(buffers[0]) : null;
+
   const spatialLines: PdfLineInfo[] = [];
   let sideBySideSectionHeaders = false;
+  let detectedRightSidebar = false;
   let splitTopHeaderDetected = false;
+  let detectedHeadingIconGlyphs = false;
 
   const cacheDir = typeof process !== 'undefined' && process.platform === 'win32' ? undefined : '/tmp';
   const worker = await Tesseract.createWorker('eng', 1, cacheDir ? { cachePath: cacheDir } : undefined);
   try {
     for (let idx = 0; idx < buffers.length; idx++) {
       const pageNum = pageNumberStart + idx;
+      const pagePx = idx === 0 ? firstPageVisual : inspectImageVisualFeatures(buffers[idx]);
       const res = await worker.recognize(buffers[idx], {}, { blocks: true });
       const blocks = res?.data?.blocks || [];
 
-      // Estimate image width & height from max word bbox
-      let imgW = 1000;
-      let imgH = 1400;
-      for (const b of blocks) {
-        if (b.bbox) {
-          if (b.bbox.x1 > imgW) imgW = b.bbox.x1;
-          if (b.bbox.y1 > imgH) imgH = b.bbox.y1;
+      // Use true decoded image dimensions when available (prevents scaleX/midX shift from right whitespace!)
+      let imgW = pagePx?.width || 0;
+      let imgH = pagePx?.height || 0;
+      if (!imgW || !imgH) {
+        imgW = 900;
+        imgH = 1270;
+        for (const b of blocks) {
+          if (b.bbox) {
+            if (b.bbox.x1 > imgW) imgW = b.bbox.x1;
+            if (b.bbox.y1 > imgH) imgH = b.bbox.y1;
+          }
         }
       }
       const scaleX = 595 / imgW; // Normalize coordinates to A4 PDF points (595 x 842)
       const scaleY = 842 / imgH;
-      const midX = 595 * 0.46;
 
       interface OcrWord {
         text: string;
@@ -930,9 +1187,10 @@ export async function inspectAndExtractImage(
               const yTop = (w.bbox?.y0 || 0) * scaleY;
               const yBot = (w.bbox?.y1 || 0) * scaleY;
 
-              // Filter out low-confidence OCR garbage generated by circular college emblems/seals in top-right header!
+              // Filter out low-confidence OCR garbage generated by circular college emblems/seals (top-right) OR avatar photos (top-left)!
               const isTopRightLogoZone = pageNum === 1 && yTop < 185 && x0 > 410;
-              if (isTopRightLogoZone && conf < 72 && !/@|\d{4}|linkedin|github/i.test(txt)) {
+              const isTopLeftAvatarZone = pageNum === 1 && Boolean(pagePx?.hasLeftHeaderAvatar) && yTop < 175 && x1 < 126;
+              if ((isTopRightLogoZone || isTopLeftAvatarZone) && conf < 75 && !/@|\d{4}|linkedin|github/i.test(txt)) {
                 continue;
               }
               if (conf < 32 && txt.length <= 4 && !/\d/.test(txt)) {
@@ -952,72 +1210,112 @@ export async function inspectAndExtractImage(
         }
       }
 
-      rawWords.sort((a, b) => b.y0 - a.y0 || a.x0 - b.x0);
-      const rows: Array<{ y: number; words: OcrWord[] }> = [];
-      for (const w of rawWords) {
-        let placed = false;
-        for (const r of rows) {
-          if (Math.abs(w.y0 - r.y) <= 5.5) {
-            r.words.push(w);
-            r.y = r.words.reduce((s, item) => s + item.y0, 0) / r.words.length;
-            placed = true;
-            break;
-          }
+      // Detect whether this page has a 2-column vertical gutter — supports BOTH Left-Sidebar (x in 165..265pt) AND Right-Sidebar (x in 335..430pt)!
+      let splitColX: number | null = null;
+      const bodyWords = rawWords.filter((w) => w.y0 < 725);
+      for (const candidateX of [205, 195, 215, 225, 240, 185, 170, 255, 385, 370, 400, 355, 415]) {
+        const leftBody = bodyWords.filter((w) => w.x1 <= candidateX - 4);
+        const rightBody = bodyWords.filter((w) => w.x0 >= candidateX + 4);
+        const crossing = bodyWords.filter((w) => w.x0 < candidateX - 2 && w.x1 > candidateX + 2);
+        if (leftBody.length >= 8 && rightBody.length >= 8 && leftBody.length + rightBody.length >= 24 && crossing.length <= 1) {
+          splitColX = candidateX;
+          sideBySideSectionHeaders = true;
+          if (candidateX >= 335) detectedRightSidebar = true;
+          break;
         }
-        if (!placed) rows.push({ y: w.y0, words: [w] });
-      }
-      rows.sort((a, b) => b.y - a.y);
-
-      if (pageNum === 1) {
-        const topRows = rows.filter((r) => r.y > 842 * 0.78);
-        const hasTopLeft = topRows.some((r) => r.words.some((w) => w.x0 < 200));
-        const hasTopRight = topRows.some((r) => r.words.some((w) => w.x0 > 300));
-        if (hasTopLeft && hasTopRight) splitTopHeaderDetected = true;
       }
 
-      for (const r of rows) {
-        r.words.sort((a, b) => a.x0 - b.x0);
+      const pushRowsToSpatial = (subsetWords: OcrWord[]) => {
+        subsetWords.sort((a, b) => b.y0 - a.y0 || a.x0 - b.x0);
+        const subRows: Array<{ y: number; words: OcrWord[] }> = [];
+        for (const w of subsetWords) {
+          let placed = false;
+          for (const r of subRows) {
+            if (Math.abs(w.y0 - r.y) <= 5.5) {
+              r.words.push(w);
+              r.y = r.words.reduce((s, item) => s + item.y0, 0) / r.words.length;
+              placed = true;
+              break;
+            }
+          }
+          if (!placed) subRows.push({ y: w.y0, words: [w] });
+        }
+        subRows.sort((a, b) => b.y - a.y);
 
-        const leftPart = r.words.filter((w) => w.x0 < midX);
-        const rightPart = r.words.filter((w) => w.x0 >= midX);
-        if (leftPart.length > 0 && rightPart.length > 0) {
-          const lt = leftPart.map((w) => w.text).join(' ').trim();
-          const rt = rightPart.map((w) => w.text).join(' ').trim();
-          if (detectSectionType(lt) && detectSectionType(rt)) {
-            sideBySideSectionHeaders = true;
+        for (const r of subRows) {
+          r.words.sort((a, b) => a.x0 - b.x0);
+          let line = '';
+          let lastEnd: number | null = null;
+          for (const w of r.words) {
+            if (lastEnd !== null) {
+              const gap = w.x0 - lastEnd;
+              if (gap > 22) line += '   ';
+              else line += ' ';
+            }
+            line += w.text;
+            lastEnd = w.x1;
+          }
+          const cleanedLine = line.replace(/—-/g, '–').trim();
+          if (!cleanedLine) continue;
+
+          // Check if OCR saw a leading icon glyph right before a section header (e.g., "£ SKILLS", "£3 PROFESSIONAL EXPERIENCE", "5 EDUCATION")
+          if (/^[£©®™§¤¥¢°«»+=<>()\[\]{}0-9]{1,3}\s+[A-Z]{4,}/.test(cleanedLine) && detectSectionType(cleanedLine)) {
+            detectedHeadingIconGlyphs = true;
+          }
+
+          spatialLines.push({
+            page: pageNum,
+            y: r.y,
+            minX: r.words[0].x0,
+            maxX: lastEnd || r.words[0].x1,
+            maxH: Math.max(...r.words.map((w) => Math.abs(w.y0 - w.y1))),
+            text: cleanedLine,
+          });
+        }
+      };
+
+      if (splitColX !== null) {
+        // Reconstruct Header (full width above y >= 725) -> Left Sidebar Column -> Right Main Column cleanly!
+        const headerWords = rawWords.filter((w) => w.y0 >= 725);
+        const leftColWords = rawWords.filter((w) => w.y0 < 725 && w.x0 < splitColX!);
+        const rightColWords = rawWords.filter((w) => w.y0 < 725 && w.x0 >= splitColX!);
+        if (headerWords.length > 0) {
+          const hasLeftH = headerWords.some((w) => w.x0 < 200);
+          const hasRightH = headerWords.some((w) => w.x0 > 300);
+          if (hasLeftH && hasRightH) splitTopHeaderDetected = true;
+        }
+        pushRowsToSpatial(headerWords);
+        pushRowsToSpatial(leftColWords);
+        pushRowsToSpatial(rightColWords);
+      } else {
+        const midX = 595 * 0.44;
+        pushRowsToSpatial(rawWords);
+        const yGroups = spatialLines.filter((l) => l.page === pageNum);
+        // Check split-top-header strictly ABOVE the first section heading on Page 1 (same geometric precision as PDFs!)
+        if (pageNum === 1) {
+          const firstSecLine = yGroups.find((l) => Boolean(detectSectionType(l.text)));
+          const headerFloorY = firstSecLine ? firstSecLine.y + 4 : 842 * 0.84;
+          const topHdrLines = yGroups.filter((l) => l.y > headerFloorY);
+          const hasLeftAnchored = topHdrLines.some((l) => l.minX < 595 * 0.22);
+          const hasRightAnchored = topHdrLines.some((l) => l.minX > 595 * 0.45 || /\s{3,}/.test(l.text));
+          if (hasLeftAnchored && hasRightAnchored) splitTopHeaderDetected = true;
+        }
+        // Also check side-by-side section headers if gutter had slight overlap
+        for (const l of yGroups) {
+          if (l.minX < midX && l.maxX > midX && /\s{3,}/.test(l.text)) {
+            const parts = l.text.split(/\s{3,}/);
+            if (parts.length === 2 && detectSectionType(parts[0]) && detectSectionType(parts[1])) {
+              sideBySideSectionHeaders = true;
+            }
           }
         }
-
-        let line = '';
-        let lastEnd: number | null = null;
-        for (const w of r.words) {
-          if (lastEnd !== null) {
-            const gap = w.x0 - lastEnd;
-            if (gap > 22) line += '   ';
-            else line += ' ';
-          }
-          line += w.text;
-          lastEnd = w.x1;
-        }
-
-        const cleanedLine = line.replace(/—-/g, '–').trim();
-        if (!cleanedLine) continue;
-
-        spatialLines.push({
-          page: pageNum,
-          y: r.y,
-          minX: r.words[0].x0,
-          maxX: lastEnd || r.words[0].x1,
-          maxH: Math.max(...r.words.map((w) => Math.abs(w.y0 - w.y1))),
-          text: cleanedLine,
-        });
       }
     }
   } finally {
     await worker.terminate();
   }
 
-  return lenientReconstructFromSpatialLines({
+  const baseResult = lenientReconstructFromSpatialLines({
     spatialLines,
     linkAnnots: [],
     pageCount: buffers.length,
@@ -1026,11 +1324,51 @@ export async function inspectAndExtractImage(
     isTeX: false,
     infoProducer: 'Image OCR (Screenshot / Scanned CV)',
     extractedLogoDataUrl: '',
-    pdfAccentColor: '#1A3688',
+    pdfAccentColor: firstPageVisual?.dominantAccentColor || null,
     pdfFontFamily: null,
     sideBySideSectionHeaders,
     splitTopHeaderDetected,
   });
+
+  // Apply universal pixel-inspected visual design traits from ANY reference CV image!
+  if (detectedRightSidebar || firstPageVisual?.hasRightSidebarTint) {
+    baseResult.detectedFormat.layoutColumns = 'two-right';
+  } else if (firstPageVisual?.hasLeftSidebarTint) {
+    baseResult.detectedFormat.layoutColumns = 'two-left';
+  }
+
+  if (firstPageVisual) {
+    if (firstPageVisual.hasDarkHeaderBanner) {
+      baseResult.detectedFormat.headerBannerBg = true;
+      baseResult.detectedFormat.headerDivider = false;
+    } else if (firstPageVisual.hasLeftHeaderAvatar) {
+      baseResult.detectedFormat.headerAlign = 'avatar-left';
+      baseResult.detectedFormat.headerDivider = false;
+    } else if (firstPageVisual.hasRightHeaderLogo) {
+      baseResult.detectedFormat.headerAlign = 'split-logo';
+    }
+
+    if (firstPageVisual.hasLeftSidebarTint || firstPageVisual.hasRightSidebarTint) {
+      baseResult.detectedFormat.sidebarTintedBg = true;
+    }
+    if (firstPageVisual.hasSidebarPillBoxes) {
+      baseResult.detectedFormat.skillDisplayStyle = 'pills';
+    }
+    if (firstPageVisual.hasColoredContactBadges) {
+      baseResult.detectedFormat.contactStyle = 'badge-icons';
+    }
+    if (firstPageVisual.hasShadedSectionBanner) {
+      baseResult.detectedFormat.sectionRule = 'shaded-box';
+    } else if (firstPageVisual.hasUnderlineSectionRule) {
+      baseResult.detectedFormat.sectionRule = 'thin-line';
+      baseResult.detectedFormat.ruleThickness = 'medium';
+    }
+  }
+  if (detectedHeadingIconGlyphs) {
+    baseResult.detectedFormat.headingIcons = true;
+  }
+
+  return baseResult;
 }
 
 interface LenientParseContext {

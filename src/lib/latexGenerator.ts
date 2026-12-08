@@ -691,28 +691,52 @@ function generateTwoColumnLatex(cv: CVData, fmt: CustomFormatConfig): string {
     .filter(Boolean)
     .join('\n\n');
 
-  const sidebarTex = `% --- SIDEBAR COLUMN ---
-\\section*{${escapeLatex(getSectionHeading(cv, 'education', 'Education'))}}
+  const usePillSkills = fmt.skillDisplayStyle === 'pills';
+  const pillSkillTokens = Array.from(
+    new Set(
+      cv.skills
+        .flatMap((s) => s.items.split(/\s*[,•|]\s*/))
+        .map((tok) => tok.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 14);
+
+  const eduBlockTex =
+    !isSectionHidden(cv, 'education') && cv.education.length > 0
+      ? `\\section*{${escapeLatex(getSectionHeading(cv, 'education', 'Education'))}}
 ${cv.education
   .map((e) => {
     const det = (e.details || [])
       .filter((d) => d.trim())
       .map((d) => `\\\\{\\scriptsize $\\bullet$ ${escapeLatex(d)}}`)
       .join('');
-    return `\\textbf{${escapeLatex(e.institution)}}\\\\
-\\textit{\\small ${escapeLatex(e.degree)}}\\\\
-{\\footnotesize ${escapeLatex(e.period)} \\textbar\\ \\textbf{${escapeLatex(e.score)}}}${det}\\\\[6pt]`;
+    return `\\textbf{${escapeLatex(e.institution)}}${
+      usePillSkills ? `, \\textit{${escapeLatex(e.degree)}}\\\\` : `\\\\\n\\textit{\\small ${escapeLatex(e.degree)}}\\\\`
+    }
+{\\footnotesize ${escapeLatex(e.period)}${e.score?.trim() ? ` \\textbar\\ \\textbf{${escapeLatex(e.score)}}` : ''}}${det}\\\\[6pt]`;
   })
-  .join('\n')}
+  .join('\n')}`
+      : '';
 
-\\section*{${escapeLatex(getSectionHeading(cv, 'skills', 'Technical Skills'))}}
-${cv.skills
-  .map(
-    (s) =>
-      `\\textbf{\\small ${escapeLatex(s.category)}}\\\\
+  const sidebarTex = `% --- SIDEBAR COLUMN ---
+${usePillSkills ? '' : `${eduBlockTex}\n\n`}${
+    !isSectionHidden(cv, 'skills') && cv.skills.length > 0
+      ? `\\section*{${escapeLatex(getSectionHeading(cv, 'skills', 'Skills'))}}
+${
+  usePillSkills
+    ? pillSkillTokens
+        .map((tok) => `\\fboxsep=4pt\\fboxrule=0.6pt\\fcolorbox{TextDark}{white}{\\footnotesize ${escapeLatex(tok)}}\\\\[4pt]`)
+        .join('\n')
+    : cv.skills
+        .map(
+          (s) =>
+            `\\textbf{\\small ${escapeLatex(s.category)}}\\\\
 {\\footnotesize ${escapeLatex(s.items)}}\\\\[5pt]`
-  )
-  .join('\n')}
+        )
+        .join('\n')
+}`
+      : ''
+  }
 
 ${
   !isSectionHidden(cv, 'competencies') && cv.softSkills.trim()
@@ -724,9 +748,9 @@ ${
 ${sidebarCustom}`;
 
   const mainColTex = `% --- MAIN COLUMN ---
-${b.summary.trim() ? `\\section*{${escapeLatex(getSectionHeading(cv, 'summary', 'Profile'))}}\n{\\small ${escapeLatex(b.summary)}}\n` : ''}
-${
-  cv.experience.length > 0
+${!isSectionHidden(cv, 'summary') && b.summary.trim() ? `\\section*{${escapeLatex(getSectionHeading(cv, 'summary', 'Profile'))}}\n{\\small ${escapeLatex(b.summary)}}\n` : ''}
+${usePillSkills ? `${eduBlockTex}\n` : ''}${
+  !isSectionHidden(cv, 'experience') && cv.experience.length > 0
     ? `\\section*{${escapeLatex(getSectionHeading(cv, 'experience', 'Experience'))}}\n` +
       cv.experience
         .map(

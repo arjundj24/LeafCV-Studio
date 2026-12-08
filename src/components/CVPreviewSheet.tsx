@@ -1,6 +1,19 @@
 'use client';
 
 import React, { useEffect, useRef } from 'react';
+import {
+  Award,
+  Briefcase,
+  FolderGit2,
+  Globe,
+  GraduationCap,
+  Mail,
+  MapPin,
+  Phone,
+  Sparkles,
+  UserRound,
+  Wrench,
+} from 'lucide-react';
 import { BuiltinSectionKey, CustomFormatConfig, CustomSection, CVData } from '@/types/cv';
 import { cleanUrl, getSectionHeading, isSectionHidden, resolveFormatConfig } from '@/lib/latexGenerator';
 
@@ -1832,12 +1845,13 @@ function TwoColumnPreview({
       ? 'list-[square] pl-4'
       : 'list-disc pl-4';
   const colGap = fmt.density === 'compact' ? 'space-y-3' : fmt.density === 'spacious' ? 'space-y-5' : 'space-y-4';
-  const showLogo = fmt.headerAlign === 'split-logo' && Boolean(b.logoDataUrl);
 
   const secBox = (secId: PreviewFocusSection) =>
     editable
       ? `group/sec rounded transition-all ${
-          activeSection === secId ? 'ring-2 ring-emerald-500/40 bg-emerald-50/20 p-1 -m-1' : 'hover:ring-1 hover:ring-slate-300 p-1 -m-1'
+          activeSection === secId
+            ? 'ring-2 ring-emerald-500/40 bg-emerald-50/20 p-1 -m-1 print:ring-0 print:bg-transparent print:p-0 print:m-0'
+            : 'hover:ring-1 hover:ring-slate-300 p-1 -m-1 print:ring-0 print:p-0 print:m-0'
         }`
       : '';
 
@@ -1856,19 +1870,37 @@ function TwoColumnPreview({
     });
   };
 
+  const getHeadingIconNode = (focusSec?: PreviewFocusSection) => {
+    if (!fmt.headingIcons) return null;
+    const cls = 'w-3.5 h-3.5 text-slate-700 shrink-0 mr-1.5 inline-block align-[-2px]';
+    if (focusSec === 'basics') return <UserRound className={cls} />;
+    if (focusSec === 'skills' || focusSec === 'competencies') return <Wrench className={cls} />;
+    if (focusSec === 'experience') return <Briefcase className={cls} />;
+    if (focusSec === 'education') return <GraduationCap className={cls} />;
+    if (focusSec === 'projects') return <FolderGit2 className={cls} />;
+    if (focusSec === 'achievements') return <Award className={cls} />;
+    return <Sparkles className={cls} />;
+  };
+
   const renderTwoColHeading = (
     title: string,
     onRename?: (v: string) => void,
     focusSec?: PreviewFocusSection,
     onRemoveSec?: () => void
   ) => {
+    const iconNode = getHeadingIconNode(focusSec);
+    const caseClass = fmt.headingCase === 'titlecase' ? '' : 'uppercase tracking-wider';
+    const headingTextColor = fmt.headingIcons ? '#0F172A' : accent;
     const inner = (
-      <InlineEditable
-        editable={editable && Boolean(onRename)}
-        value={title}
-        onFocusSection={() => focusSec && onSelectSection?.(focusSec)}
-        onChange={onRename}
-      />
+      <span className="inline-flex items-center">
+        {iconNode}
+        <InlineEditable
+          editable={editable && Boolean(onRename)}
+          value={title}
+          onFocusSection={() => focusSec && onSelectSection?.(focusSec)}
+          onChange={onRename}
+        />
+      </span>
     );
     const removeBtn =
       editable && onRemoveSec ? (
@@ -1884,7 +1916,7 @@ function TwoColumnPreview({
           ✕ Remove
         </button>
       ) : null;
-    const rulePx2 = fmt.ruleThickness === 'thin' ? '1px' : fmt.ruleThickness === 'thick' ? '3px' : '2px';
+    const rulePx2 = fmt.ruleThickness === 'thin' ? '1px' : fmt.ruleThickness === 'thick' ? '3px' : '1.75px';
     if (fmt.sectionRule === 'shaded-box') {
       return (
         <div
@@ -1897,9 +1929,9 @@ function TwoColumnPreview({
             borderBottomStyle: 'solid',
             borderBottomColor: `${accent}40`,
           }}
-          className="px-2 py-0.5 mb-2 uppercase tracking-wider text-[11.5px] font-bold flex items-center justify-between"
+          className={`px-2 py-0.5 mb-2 ${caseClass} text-[11.5px] font-bold flex items-center justify-between`}
         >
-          <span style={{ color: accent }}>{inner}</span>
+          <span style={{ color: headingTextColor }}>{inner}</span>
           {removeBtn}
         </div>
       );
@@ -1908,7 +1940,7 @@ function TwoColumnPreview({
       return (
         <div className="mb-2">
           <div className="flex items-center justify-between pb-0.5">
-            <h2 className="text-[13px] font-bold text-slate-900">{inner}</h2>
+            <h2 className={`text-[13px] font-bold text-slate-900 ${caseClass}`}>{inner}</h2>
             {removeBtn}
           </div>
           <div style={{ borderBottomWidth: rulePx2, borderBottomStyle: 'solid', borderBottomColor: '#BEBEBE' }} className="w-full" />
@@ -1918,8 +1950,8 @@ function TwoColumnPreview({
     if (fmt.sectionRule === 'double-line') {
       return (
         <h2
-          style={{ color: accent, borderBottomWidth: '4px', borderBottomStyle: 'double', borderBottomColor: accent }}
-          className="text-[12.5px] font-bold uppercase tracking-wider pb-0.5 mb-2 flex items-center justify-between"
+          style={{ color: headingTextColor, borderBottomWidth: '4px', borderBottomStyle: 'double', borderBottomColor: accent }}
+          className={`text-[12.5px] font-bold ${caseClass} pb-0.5 mb-2 flex items-center justify-between`}
         >
           <span>{inner}</span>
           {removeBtn}
@@ -1929,8 +1961,8 @@ function TwoColumnPreview({
     if (fmt.sectionRule === 'dashed-line') {
       return (
         <h2
-          style={{ color: accent, borderBottomWidth: rulePx2, borderBottomStyle: 'dashed', borderBottomColor: accent }}
-          className="text-[12.5px] font-bold uppercase tracking-wider pb-0.5 mb-2 flex items-center justify-between"
+          style={{ color: headingTextColor, borderBottomWidth: rulePx2, borderBottomStyle: 'dashed', borderBottomColor: accent }}
+          className={`text-[12.5px] font-bold ${caseClass} pb-0.5 mb-2 flex items-center justify-between`}
         >
           <span>{inner}</span>
           {removeBtn}
@@ -1940,7 +1972,7 @@ function TwoColumnPreview({
     if (fmt.sectionRule === 'accent-bar') {
       return (
         <div className="mb-2 flex items-center gap-2">
-          <h2 style={{ color: accent }} className="text-[13px] font-bold shrink-0">
+          <h2 style={{ color: headingTextColor }} className={`text-[13px] font-bold shrink-0 ${caseClass}`}>
             {inner}
           </h2>
           <div style={{ borderBottomWidth: rulePx2, borderBottomStyle: 'solid', borderBottomColor: accent }} className="flex-1 opacity-85" />
@@ -1950,7 +1982,7 @@ function TwoColumnPreview({
     }
     if (fmt.sectionRule === 'none') {
       return (
-        <h2 style={{ color: accent }} className="text-[13px] font-bold uppercase tracking-wider mb-1.5 flex items-center justify-between">
+        <h2 style={{ color: headingTextColor }} className={`text-[13px] font-bold ${caseClass} mb-1.5 flex items-center justify-between`}>
           <span>{inner}</span>
           {removeBtn}
         </h2>
@@ -1958,8 +1990,8 @@ function TwoColumnPreview({
     }
     return (
       <h2
-        style={{ color: accent, borderBottomWidth: rulePx2, borderBottomStyle: 'solid', borderBottomColor: accent }}
-        className="text-[12.5px] font-bold uppercase tracking-wider pb-0.5 mb-2 flex items-center justify-between"
+        style={{ color: headingTextColor, borderBottomWidth: rulePx2, borderBottomStyle: 'solid', borderBottomColor: accent }}
+        className={`text-[12.5px] font-bold ${caseClass} pb-1 mb-2.5 flex items-center justify-between`}
       >
         <span>{inner}</span>
         {removeBtn}
@@ -2065,22 +2097,21 @@ function TwoColumnPreview({
     );
   };
 
-  const sidebarKeys = new Set(['education', 'skills', 'competencies']);
-  const sidebarNodeMap: Record<string, React.ReactNode> = {
-    education:
-      !isSectionHidden(cv, 'education') && cv.education.length > 0 ? (
-        <section key="education" onClick={() => onSelectSection?.('education')} className={secBox('education')}>
-          {renderTwoColHeading(
-            getSectionHeading(cv, 'education', 'Education'),
-            (v) => renameBuiltinTitle('education', v),
-            'education',
-            () => hideBuiltin2Col('education')
-          )}
-          <div className="space-y-2.5 text-[11.5px]">
-            {cv.education.map((e) => (
-              <div key={e.id}>
+  // When skills are styled as sidebar pills (e.g. Chidinma Eze layout), Education lives in the wider main column with Experience/Projects!
+  const eduNode2Col =
+    !isSectionHidden(cv, 'education') && cv.education.length > 0 ? (
+      <section key="education" onClick={() => onSelectSection?.('education')} className={secBox('education')}>
+        {renderTwoColHeading(
+          getSectionHeading(cv, 'education', 'Education'),
+          (v) => renameBuiltinTitle('education', v),
+          'education',
+          () => hideBuiltin2Col('education')
+        )}
+        <div className="space-y-2.5 text-[11.5px]">
+          {cv.education.map((e) => (
+            <div key={e.id}>
+              <div>
                 <InlineEditable
-                  tag="div"
                   editable={editable}
                   value={e.institution}
                   onFocusSection={() => onSelectSection?.('education')}
@@ -2090,53 +2121,80 @@ function TwoColumnPreview({
                       education: p.education.map((x) => (x.id === e.id ? { ...x, institution: v } : x)),
                     }))
                   }
-                  className="font-bold text-slate-900 block"
+                  className="font-bold text-slate-900"
                 />
-                <InlineEditable
-                  tag="div"
-                  editable={editable}
-                  value={e.degree}
-                  onFocusSection={() => onSelectSection?.('education')}
-                  onChange={(v) =>
-                    onChangeCv?.((p) => ({
-                      ...p,
-                      education: p.education.map((x) => (x.id === e.id ? { ...x, degree: v } : x)),
-                    }))
-                  }
-                  className="italic text-slate-700 block"
-                />
-                <div className="text-slate-600">
-                  <InlineEditable
-                    editable={editable}
-                    value={e.period}
-                    onFocusSection={() => onSelectSection?.('education')}
-                    onChange={(v) =>
-                      onChangeCv?.((p) => ({
-                        ...p,
-                        education: p.education.map((x) => (x.id === e.id ? { ...x, period: v } : x)),
-                      }))
-                    }
-                  />{' '}
-                  •{' '}
-                  <strong>
+                {fmt.skillDisplayStyle === 'pills' ? (
+                  <>
+                    <span>, </span>
                     <InlineEditable
                       editable={editable}
-                      value={e.score}
+                      value={e.degree}
                       onFocusSection={() => onSelectSection?.('education')}
                       onChange={(v) =>
                         onChangeCv?.((p) => ({
                           ...p,
-                          education: p.education.map((x) => (x.id === e.id ? { ...x, score: v } : x)),
+                          education: p.education.map((x) => (x.id === e.id ? { ...x, degree: v } : x)),
                         }))
                       }
+                      className="italic text-slate-800"
                     />
-                  </strong>
-                </div>
+                  </>
+                ) : (
+                  <InlineEditable
+                    tag="div"
+                    editable={editable}
+                    value={e.degree}
+                    onFocusSection={() => onSelectSection?.('education')}
+                    onChange={(v) =>
+                      onChangeCv?.((p) => ({
+                        ...p,
+                        education: p.education.map((x) => (x.id === e.id ? { ...x, degree: v } : x)),
+                      }))
+                    }
+                    className="italic text-slate-700 block"
+                  />
+                )}
               </div>
-            ))}
-          </div>
-        </section>
-      ) : null,
+              <div className="text-slate-600">
+                <InlineEditable
+                  editable={editable}
+                  value={e.period}
+                  onFocusSection={() => onSelectSection?.('education')}
+                  onChange={(v) =>
+                    onChangeCv?.((p) => ({
+                      ...p,
+                      education: p.education.map((x) => (x.id === e.id ? { ...x, period: v } : x)),
+                    }))
+                  }
+                />
+                {e.score?.trim() && (
+                  <>
+                    {' | '}
+                    <strong>
+                      <InlineEditable
+                        editable={editable}
+                        value={e.score}
+                        onFocusSection={() => onSelectSection?.('education')}
+                        onChange={(v) =>
+                          onChangeCv?.((p) => ({
+                            ...p,
+                            education: p.education.map((x) => (x.id === e.id ? { ...x, score: v } : x)),
+                          }))
+                        }
+                      />
+                    </strong>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    ) : null;
+
+  const sidebarKeys = new Set(fmt.skillDisplayStyle === 'pills' ? ['skills', 'competencies'] : ['education', 'skills', 'competencies']);
+  const sidebarNodeMap: Record<string, React.ReactNode> = {
+    education: eduNode2Col,
 
     skills:
       !isSectionHidden(cv, 'skills') && cv.skills.length > 0 ? (
@@ -2147,38 +2205,65 @@ function TwoColumnPreview({
             'skills',
             () => hideBuiltin2Col('skills')
           )}
-          <div className="space-y-2 text-[11.4px]">
-            {cv.skills.map((s) => (
-              <div key={s.id}>
-                <InlineEditable
-                  tag="div"
-                  editable={editable}
-                  value={s.category}
-                  onFocusSection={() => onSelectSection?.('skills')}
-                  onChange={(v) =>
-                    onChangeCv?.((p) => ({
-                      ...p,
-                      skills: p.skills.map((x) => (x.id === s.id ? { ...x, category: v } : x)),
-                    }))
-                  }
-                  className="font-bold text-slate-900 block"
-                />
-                <InlineEditable
-                  tag="div"
-                  editable={editable}
-                  value={s.items}
-                  onFocusSection={() => onSelectSection?.('skills')}
-                  onChange={(v) =>
-                    onChangeCv?.((p) => ({
-                      ...p,
-                      skills: p.skills.map((x) => (x.id === s.id ? { ...x, items: v } : x)),
-                    }))
-                  }
-                  className="text-slate-700 leading-snug block"
-                />
-              </div>
-            ))}
-          </div>
+          {fmt.skillDisplayStyle === 'pills' ? (
+            <div className="flex flex-col items-start gap-1.5 text-[11px]">
+              {Array.from(
+                new Set(
+                  cv.skills
+                    .flatMap((s) =>
+                      // Split on commas/bullets outside parentheses so "JavaScript (ES6+)" stays intact while "(Groq, Gemini)" doesn't leave orphan parens!
+                      s.items
+                        .replace(/\([^)]*\)/g, (m) => (m.includes(',') ? '' : m))
+                        .split(/\s*[,•|]\s*/)
+                    )
+                    .map((tok) => tok.trim())
+                    .filter(Boolean)
+                )
+              )
+                .slice(0, 14)
+                .map((skillTag, idx) => (
+                  <span
+                    key={`${skillTag}-${idx}`}
+                    className="inline-block px-2.5 py-1 rounded-[5px] border border-slate-700 text-slate-900 font-medium leading-tight bg-white"
+                  >
+                    {skillTag}
+                  </span>
+                ))}
+            </div>
+          ) : (
+            <div className="space-y-2 text-[11.4px]">
+              {cv.skills.map((s) => (
+                <div key={s.id}>
+                  <InlineEditable
+                    tag="div"
+                    editable={editable}
+                    value={s.category}
+                    onFocusSection={() => onSelectSection?.('skills')}
+                    onChange={(v) =>
+                      onChangeCv?.((p) => ({
+                        ...p,
+                        skills: p.skills.map((x) => (x.id === s.id ? { ...x, category: v } : x)),
+                      }))
+                    }
+                    className="font-bold text-slate-900 block"
+                  />
+                  <InlineEditable
+                    tag="div"
+                    editable={editable}
+                    value={s.items}
+                    onFocusSection={() => onSelectSection?.('skills')}
+                    onChange={(v) =>
+                      onChangeCv?.((p) => ({
+                        ...p,
+                        skills: p.skills.map((x) => (x.id === s.id ? { ...x, items: v } : x)),
+                      }))
+                    }
+                    className="text-slate-700 leading-snug block"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       ) : null,
 
@@ -2229,6 +2314,8 @@ function TwoColumnPreview({
         />
       </section>
     ) : null,
+
+    education: eduNode2Col,
 
     experience:
       !isSectionHidden(cv, 'experience') && cv.experience.length > 0 ? (
@@ -2458,7 +2545,10 @@ function TwoColumnPreview({
   }
 
   const sidebar = (
-    <div className={colGap}>
+    <div
+      style={fmt.sidebarTintedBg ? { backgroundColor: `${accent}0E` } : undefined}
+      className={`${colGap} ${fmt.sidebarTintedBg ? 'p-3.5 rounded-lg border border-slate-200/70 self-start' : ''}`}
+    >
       {fmt.sectionOrder.filter((k) => sidebarKeys.has(k)).map((k) => sidebarNodeMap[k])}
     </div>
   );
@@ -2469,12 +2559,46 @@ function TwoColumnPreview({
     </div>
   );
 
+  const showRightLogo = fmt.headerAlign === 'split-logo' && Boolean(b.logoDataUrl);
+  const showLeftAvatar = fmt.headerAlign === 'avatar-left';
+  const toTitleCase2Col = (raw: string) => {
+    if (!raw) return '';
+    if (raw === raw.toUpperCase() && /[A-Z]/.test(raw)) {
+      return raw
+        .toLowerCase()
+        .replace(/\b([a-z])/g, (ch) => ch.toUpperCase())
+        .replace(/\b([A-Za-z])\./g, (_, ch) => `${ch.toUpperCase()}.`);
+    }
+    return raw;
+  };
+  const displayName2Col =
+    fmt.nameCase === 'titlecase' ? toTitleCase2Col(b.fullName || 'Your Full Name') : b.fullName || 'YOUR FULL NAME';
+  const initials = (b.fullName || 'CV')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('');
+
+  const renderBadgeIcon = (icon: React.ReactNode) => (
+    <span
+      style={{ backgroundColor: accent }}
+      className="inline-flex items-center justify-center w-[17px] h-[17px] rounded-[4px] text-white shrink-0 mr-1.5"
+    >
+      {icon}
+    </span>
+  );
+
+  const isBannerHeader = Boolean(fmt.headerBannerBg);
+
   return (
     <div id="cv-print-sheet" className={`bg-white text-slate-900 shadow-2xl mx-auto w-[794px] min-h-[1122px] ${padClass} ${fontClass} ${fontSizeClass} ${lineSpacingClass}`}>
       <div
         onClick={() => onSelectSection?.('basics')}
         style={
-          fmt.headerDivider === false
+          isBannerHeader
+            ? { backgroundColor: accent, color: '#FFFFFF' }
+            : fmt.headerDivider === false
             ? undefined
             : {
                 borderBottomWidth: fmt.ruleThickness === 'thick' ? '2.5px' : '1.2px',
@@ -2482,74 +2606,186 @@ function TwoColumnPreview({
                 borderBottomColor: fmt.headerDivider ? accent : '#CBD5E1',
               }
         }
-        className={`pb-3 mb-4 ${secBox('basics')} ${
-          fmt.headerAlign === 'center' ? 'text-center' : 'flex items-center justify-between gap-4 text-left'
+        className={`${isBannerHeader ? 'px-6 py-4 rounded-lg mb-5' : 'pb-3 mb-5'} ${secBox('basics')} ${
+          fmt.headerAlign === 'center'
+            ? 'text-center'
+            : showLeftAvatar
+            ? 'flex items-center gap-5 text-left'
+            : 'flex items-center justify-between gap-4 text-left'
         }`}
       >
-        <div>
-          <InlineEditable
-            tag="h1"
-            editable={editable}
-            value={b.fullName || 'YOUR FULL NAME'}
-            onFocusSection={() => onSelectSection?.('basics')}
-            onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, fullName: v } }))}
-            style={{ color: accent }}
-            className="text-[26px] font-bold tracking-tight leading-tight block"
-          />
-          {b.collegeOrTitle && (
-            <InlineEditable
-              tag="div"
-              editable={editable}
-              value={b.collegeOrTitle}
-              onFocusSection={() => onSelectSection?.('basics')}
-              onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, collegeOrTitle: v } }))}
-              className="text-[12.5px] text-slate-600 mt-0.5 block"
-            />
-          )}
-          <div
-            className={`text-[11.2px] text-slate-600 mt-1 flex flex-wrap gap-x-2 ${
-              fmt.headerAlign === 'center' ? 'justify-center' : 'justify-start'
-            }`}
-          >
-            {b.email && (
-              <InlineEditable
-                editable={editable}
-                value={b.email}
-                onFocusSection={() => onSelectSection?.('basics')}
-                onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, email: v } }))}
+        {showLeftAvatar && (
+          <div className="shrink-0">
+            {b.logoDataUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={b.logoDataUrl}
+                alt="Profile"
+                className="w-[88px] h-[88px] rounded-full object-cover border border-slate-200 shadow-sm"
               />
+            ) : (
+              <div
+                style={
+                  isBannerHeader
+                    ? { backgroundColor: 'rgba(255,255,255,0.18)', color: '#FFFFFF', borderColor: 'rgba(255,255,255,0.45)' }
+                    : { backgroundColor: `${accent}16`, color: accent, borderColor: `${accent}45` }
+                }
+                className="w-[88px] h-[88px] rounded-full border-2 flex items-center justify-center text-2xl font-bold tracking-wider select-none"
+              >
+                {initials || 'CV'}
+              </div>
             )}
-            {b.phone && (
-              <span>
-                •{' '}
+          </div>
+        )}
+
+        <div className="flex-1 min-w-0">
+          {showLeftAvatar ? (
+            <div className="flex flex-wrap items-baseline gap-x-2.5">
+              <InlineEditable
+                tag="h1"
+                editable={editable}
+                value={displayName2Col}
+                onFocusSection={() => onSelectSection?.('basics')}
+                onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, fullName: v } }))}
+                className={`text-[27px] font-bold tracking-tight leading-tight ${isBannerHeader ? 'text-white' : 'text-slate-950'}`}
+              />
+              {b.collegeOrTitle && (
+                <InlineEditable
+                  tag="span"
+                  editable={editable}
+                  value={b.collegeOrTitle}
+                  onFocusSection={() => onSelectSection?.('basics')}
+                  onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, collegeOrTitle: v } }))}
+                  className={`text-[18px] italic font-normal ${isBannerHeader ? 'text-white/90' : 'text-slate-800'}`}
+                />
+              )}
+            </div>
+          ) : (
+            <>
+              <InlineEditable
+                tag="h1"
+                editable={editable}
+                value={displayName2Col}
+                onFocusSection={() => onSelectSection?.('basics')}
+                onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, fullName: v } }))}
+                style={{ color: isBannerHeader ? '#FFFFFF' : accent }}
+                className="text-[26px] font-bold tracking-tight leading-tight block"
+              />
+              {b.collegeOrTitle && (
+                <InlineEditable
+                  tag="div"
+                  editable={editable}
+                  value={b.collegeOrTitle}
+                  onFocusSection={() => onSelectSection?.('basics')}
+                  onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, collegeOrTitle: v } }))}
+                  className={`text-[12.5px] mt-0.5 block ${isBannerHeader ? 'text-white/90' : 'text-slate-600'}`}
+                />
+              )}
+            </>
+          )}
+
+          {fmt.contactStyle === 'badge-icons' ? (
+            <div className={`text-[11.2px] mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 ${isBannerHeader ? 'text-white' : 'text-slate-800'}`}>
+              {b.location && (
+                <span className="inline-flex items-center">
+                  {renderBadgeIcon(<MapPin className="w-2.5 h-2.5" />)}
+                  <InlineEditable
+                    editable={editable}
+                    value={b.location}
+                    onFocusSection={() => onSelectSection?.('basics')}
+                    onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, location: v } }))}
+                  />
+                </span>
+              )}
+              {b.email && (
+                <span className="inline-flex items-center">
+                  {renderBadgeIcon(<Mail className="w-2.5 h-2.5" />)}
+                  <InlineEditable
+                    editable={editable}
+                    value={b.email}
+                    onFocusSection={() => onSelectSection?.('basics')}
+                    onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, email: v } }))}
+                  />
+                </span>
+              )}
+              {b.phone && (
+                <span className="inline-flex items-center">
+                  {renderBadgeIcon(<Phone className="w-2.5 h-2.5" />)}
+                  <InlineEditable
+                    editable={editable}
+                    value={b.phone}
+                    onFocusSection={() => onSelectSection?.('basics')}
+                    onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, phone: v } }))}
+                  />
+                </span>
+              )}
+              {b.linkedinUrl && (
+                <a href={cleanUrl(b.linkedinUrl)} className="inline-flex items-center hover:underline text-slate-800">
+                  {renderBadgeIcon(<span className="text-[9.5px] font-black leading-none">in</span>)}
+                  <span>{b.linkedinUrl.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</span>
+                </a>
+              )}
+              {b.githubUrl && (
+                <a href={cleanUrl(b.githubUrl)} className="inline-flex items-center hover:underline text-slate-800">
+                  {renderBadgeIcon(<Globe className="w-2.5 h-2.5" />)}
+                  <span>{b.githubUrl.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</span>
+                </a>
+              )}
+              {(b.extraLinks || [])
+                .filter((l) => l.label.trim() && l.url.trim())
+                .map((l) => (
+                  <a key={l.id} href={cleanUrl(l.url)} className="inline-flex items-center hover:underline text-slate-800">
+                    {renderBadgeIcon(<Globe className="w-2.5 h-2.5" />)}
+                    <span>{l.label}</span>
+                  </a>
+                ))}
+            </div>
+          ) : (
+            <div
+              className={`text-[11.2px] mt-1 flex flex-wrap gap-x-2 ${
+                isBannerHeader ? 'text-white/95' : 'text-slate-600'
+              } ${fmt.headerAlign === 'center' ? 'justify-center' : 'justify-start'}`}
+            >
+              {b.email && (
                 <InlineEditable
                   editable={editable}
-                  value={b.phone}
+                  value={b.email}
                   onFocusSection={() => onSelectSection?.('basics')}
-                  onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, phone: v } }))}
+                  onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, email: v } }))}
                 />
-              </span>
-            )}
-            {b.githubUrl && (
-              <a href={cleanUrl(b.githubUrl)} style={{ color: accent }} className="underline">
-                • GitHub
-              </a>
-            )}
-            {b.linkedinUrl && (
-              <a href={cleanUrl(b.linkedinUrl)} style={{ color: accent }} className="underline">
-                • LinkedIn
-              </a>
-            )}
-            {(b.extraLinks || [])
-              .filter((l) => l.label.trim() && l.url.trim())
-              .map((l) => (
-                <a key={l.id} href={cleanUrl(l.url)} style={{ color: accent }} className="underline">
-                  • {l.label}
+              )}
+              {b.phone && (
+                <span>
+                  •{' '}
+                  <InlineEditable
+                    editable={editable}
+                    value={b.phone}
+                    onFocusSection={() => onSelectSection?.('basics')}
+                    onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, phone: v } }))}
+                  />
+                </span>
+              )}
+              {b.githubUrl && (
+                <a href={cleanUrl(b.githubUrl)} style={{ color: isBannerHeader ? '#FFFFFF' : accent }} className="underline">
+                  • GitHub
                 </a>
-              ))}
-          </div>
+              )}
+              {b.linkedinUrl && (
+                <a href={cleanUrl(b.linkedinUrl)} style={{ color: isBannerHeader ? '#FFFFFF' : accent }} className="underline">
+                  • LinkedIn
+                </a>
+              )}
+              {(b.extraLinks || [])
+                .filter((l) => l.label.trim() && l.url.trim())
+                .map((l) => (
+                  <a key={l.id} href={cleanUrl(l.url)} style={{ color: isBannerHeader ? '#FFFFFF' : accent }} className="underline">
+                    • {l.label}
+                  </a>
+                ))}
+            </div>
+          )}
         </div>
-        {showLogo && (
+        {showRightLogo && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={b.logoDataUrl} alt="Logo" className="w-[84px] h-[84px] object-contain shrink-0" />
         )}

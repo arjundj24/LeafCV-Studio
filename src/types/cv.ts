@@ -21,7 +21,9 @@ export type SectionKey = BuiltinSectionKey | `custom-${string}`;
 
 export interface CustomFormatConfig {
   layoutColumns: 'single' | 'two-left' | 'two-right';
-  headerAlign: 'left' | 'center' | 'split-logo';
+  headerAlign: 'left' | 'center' | 'split-logo' | 'avatar-left';
+  headerBannerBg?: boolean; // Full-width dark/colored top header banner with white typography (Canva/Novoresume style)
+  sidebarTintedBg?: boolean; // Light tinted sidebar column background (modern Canva/Resume.io 2-col style)
   fontFamily: 'sans' | 'serif' | 'charter';
   accentColor: string; // Hex e.g. '#1A3688', '#0F766E', '#DC2626', '#000000'
   sectionRule: 'thick-gray' | 'thin-line' | 'double-line' | 'dashed-line' | 'accent-bar' | 'shaded-box' | 'none';
@@ -29,6 +31,9 @@ export interface CustomFormatConfig {
   headerDivider?: boolean; // Optional horizontal rule directly below header block
   nameCase?: 'uppercase' | 'titlecase'; // 'ARJUN DEV J' vs 'Arjun Dev J'
   headingCase?: 'uppercase' | 'titlecase'; // 'INTRODUCTION' vs 'Introduction'
+  headingIcons?: boolean; // Outline icons beside section headings (Skills, Summary, Experience, Education, Projects...)
+  contactStyle?: 'plain' | 'badge-icons'; // Colored rounded-square icons before phone/email/location/LinkedIn/GitHub
+  skillDisplayStyle?: 'grouped' | 'pills'; // Grouped category text vs bordered rounded skill pill tags!
   educationStyle?: 'inline' | 'stacked'; // Single-line campus row vs RenderCV stacked Institution/Date + Degree/Score
   projectTechStyle?: 'inline' | 'tools-bullet'; // 'Title | Tech Stack' vs '◦ Tools Used: Tech Stack'
   hideCollegeSubtitle?: boolean; // Classic RenderCV / Jake centered header without college subtitle under name

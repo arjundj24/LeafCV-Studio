@@ -380,8 +380,15 @@ export default function LeafCVStudio() {
 
       if (nextFiles.length === 0) return cleanBase;
       let acc = cleanBase;
+      const allowOldCvCollegeLogo =
+        acc.template !== 'custom-studio' || acc.customFormat?.headerAlign === 'split-logo';
       for (const item of nextFiles) {
-        acc = smartMergeExtractedIntoCv(acc, item.extracted || {}, item.logoDataUrl, undefined);
+        acc = smartMergeExtractedIntoCv(
+          acc,
+          item.extracted || {},
+          allowOldCvCollegeLogo ? item.logoDataUrl : undefined,
+          undefined
+        );
       }
       return acc;
     });
@@ -656,13 +663,13 @@ export default function LeafCVStudio() {
   const templateSupportsLogo =
     cv.template === 'campus-emblem' ||
     cv.template === 'iit-placement' ||
-    (cv.template === 'custom-studio' && customFmt.headerAlign === 'split-logo');
+    (cv.template === 'custom-studio' && (customFmt.headerAlign === 'split-logo' || customFmt.headerAlign === 'avatar-left'));
   const hasLogo = Boolean(
     templateSupportsLogo &&
       cv.basics.logoDataUrl &&
       (cv.basics.showLogo ||
         cv.template === 'iit-placement' ||
-        (cv.template === 'custom-studio' && customFmt.headerAlign === 'split-logo'))
+        (cv.template === 'custom-studio' && (customFmt.headerAlign === 'split-logo' || customFmt.headerAlign === 'avatar-left')))
   );
   const latexCode = useMemo(() => generateLatexCode(cv, hasLogo), [cv, hasLogo]);
   const overleafDirectTex = useMemo(() => generateLatexCode(cv, false), [cv]);
@@ -1215,9 +1222,11 @@ export default function LeafCVStudio() {
             : `Replaced "${oldEntry?.name || 'CV'}" with ${labelNames}!`
         );
       } else {
+        const allowOldCvCollegeLogo =
+          cv.template !== 'custom-studio' || cv.customFormat?.headerAlign === 'split-logo';
         applyExtractedPdfDataToCv(
           ext,
-          data.extractedLogoDataUrl,
+          allowOldCvCollegeLogo ? data.extractedLogoDataUrl : undefined,
           // NEVER overwrite template/format from Box 2 ("Upload YOUR Old CV") — Box 2 is strictly for personal details & projects, while Box 1 controls the visual format!
           undefined
         );
@@ -2063,6 +2072,7 @@ export default function LeafCVStudio() {
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
                     >
                       <option value="split-logo">Left Info + Right Logo</option>
+                      <option value="avatar-left">Left Photo/Avatar + Right Info</option>
                       <option value="center">Centered Classic</option>
                       <option value="left">Clean Left-Aligned</option>
                     </select>
@@ -2137,6 +2147,7 @@ export default function LeafCVStudio() {
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
                     >
                       <option value="titlecase_titlecase">Title Case (John Varghese / Introduction)</option>
+                      <option value="titlecase_uppercase">Title-Case Name + ALL-CAPS Headings</option>
                       <option value="uppercase_uppercase">ALL CAPS (ARJUN DEV J / SUMMARY)</option>
                       <option value="uppercase_titlecase">CAPS Name + Title-Case Headings</option>
                     </select>
@@ -2184,6 +2195,66 @@ export default function LeafCVStudio() {
                     >
                       <option value="inline">Inline Pipe (Title | Tech Stack)</option>
                       <option value="tools-bullet">Sub-Bullet (◦ Tools Used: ...)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Row B3: Visual Accents (Skill Pills, Section Icons, Contact Badge Icons, Banner/Sidebar Tints) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Skills Display Style</label>
+                    <select
+                      value={customFmt.skillDisplayStyle || 'grouped'}
+                      onChange={(e) =>
+                        updateCustomFmt({ skillDisplayStyle: e.target.value as 'grouped' | 'pills' })
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="grouped">Grouped Categories (Languages: ...)</option>
+                      <option value="pills">Bordered Skill Pill Tags</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Section Heading Icons</label>
+                    <select
+                      value={customFmt.headingIcons ? 'yes' : 'no'}
+                      onChange={(e) => updateCustomFmt({ headingIcons: e.target.value === 'yes' })}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="no">Clean Text Headings (ATS Standard)</option>
+                      <option value="yes">Show Outline Section Icons</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Header Contact Style</label>
+                    <select
+                      value={customFmt.contactStyle || 'plain'}
+                      onChange={(e) =>
+                        updateCustomFmt({ contactStyle: e.target.value as 'plain' | 'badge-icons' })
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="plain">Plain Text / Bullet Separators</option>
+                      <option value="badge-icons">Colored Contact Icon Badges</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Banner &amp; Sidebar Fill</label>
+                    <select
+                      value={`${customFmt.headerBannerBg ? 'banner' : 'white'}_${customFmt.sidebarTintedBg ? 'tinted' : 'white'}`}
+                      onChange={(e) => {
+                        const [hb, sb] = e.target.value.split('_');
+                        updateCustomFmt({ headerBannerBg: hb === 'banner', sidebarTintedBg: sb === 'tinted' });
+                      }}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      <option value="white_white">Clean White Background</option>
+                      <option value="banner_white">Colored Top Header Banner</option>
+                      <option value="white_tinted">Tinted Sidebar Column</option>
+                      <option value="banner_tinted">Colored Header + Tinted Sidebar</option>
                     </select>
                   </div>
                 </div>
