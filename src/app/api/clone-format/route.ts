@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { BuiltinSectionKey, CustomFormatConfig } from '@/types/cv';
-import { inspectAndExtractImage, inspectAndExtractPdf } from '@/lib/pdfInspector';
+import { inspectAndExtractImage, inspectAndExtractPdf, PrecomputedOcrPage } from '@/lib/pdfInspector';
 import { BLANK_STUDENT_CV } from '@/lib/sampleData';
 import { smartMergeExtractedIntoCv } from '@/lib/cvUpgrader';
 
@@ -132,9 +132,21 @@ export async function POST(req: NextRequest) {
     const isImage =
       first.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(first.name || '');
 
+    let clientOcrPages: PrecomputedOcrPage[] | null = null;
+    const ocrPagesJson = formData.get('ocrPages');
+    if (typeof ocrPagesJson === 'string' && ocrPagesJson.trim()) {
+      try {
+        clientOcrPages = JSON.parse(ocrPagesJson);
+      } catch {
+        clientOcrPages = null;
+      }
+    }
+
     const result = isImage
       ? await inspectAndExtractImage(
-          await Promise.all(files.map(async (f) => Buffer.from(await f.arrayBuffer())))
+          await Promise.all(files.map(async (f) => Buffer.from(await f.arrayBuffer()))),
+          1,
+          clientOcrPages
         )
       : await inspectAndExtractPdf(Buffer.from(await first.arrayBuffer()));
     const fmt = result.detectedFormat;

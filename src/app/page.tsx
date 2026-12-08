@@ -72,6 +72,7 @@ import {
   computeOnePageFitPatch,
 } from '@/lib/studentTools';
 import CVPreviewSheet, { PreviewFocusSection } from '@/components/CVPreviewSheet';
+import { runBrowserSpatialOcr } from '@/lib/clientOcr';
 
 type MainStep = 'setup' | 'edit' | 'export';
 type EditorSection =
@@ -448,8 +449,23 @@ export default function LeafCVStudio() {
     try {
       const fd = new FormData();
       for (const f of files) fd.append('file', f);
+      if (isImg) {
+        try {
+          const ocrPages = await runBrowserSpatialOcr(files);
+          fd.append('ocrPages', JSON.stringify(ocrPages));
+        } catch {
+          // fallback to server OCR if browser WASM fails
+        }
+      }
       const res = await fetch('/api/clone-format', { method: 'POST', body: fd });
-      const data = await res.json();
+      const textBody = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(textBody);
+      } catch {
+        setCloneStatus('Server timed out or returned non-JSON response. Please try again.');
+        return;
+      }
       if (res.ok && data.detectedFormat) {
         setHasExplicitCustomFormat(true);
         setClonedFormatSourceName(files.map((f) => f.name).join(', '));
@@ -464,7 +480,7 @@ export default function LeafCVStudio() {
         setCv((prev) => ({
           ...prev,
           template: 'custom-studio',
-          customFormat: data.detectedFormat,
+          customFormat: data.detectedFormat as CustomFormatConfig,
           sectionTitles: {
             ...(prev.sectionTitles || {}),
             ...clonedTitles,
@@ -473,16 +489,18 @@ export default function LeafCVStudio() {
         }));
         if (data.extractedData) {
           setClonedPdfPayload({
-            extractedData: data.extractedData,
-            extractedLogoDataUrl: data.extractedLogoDataUrl,
+            extractedData: data.extractedData as Record<string, unknown>,
+            extractedLogoDataUrl: data.extractedLogoDataUrl as string | undefined,
             fileName: files[0].name,
           });
         }
-        setCloneStatus(data.summary);
+        setCloneStatus(String(data.summary || 'Cloned format!'));
         showToast('Cloned CV visual format into Custom Format Studio!');
       } else {
-        setCloneStatus(data.error || 'Could not clone format.');
+        setCloneStatus(String(data.error || 'Could not clone format.'));
       }
+    } catch {
+      setCloneStatus('Failed to clone format from uploaded file.');
     } finally {
       setCloningFormat(false);
       inputEl.value = '';
@@ -1167,8 +1185,27 @@ export default function LeafCVStudio() {
     try {
       const formData = new FormData();
       for (const f of files) formData.append('file', f);
+      const imageFiles = files.filter(
+        (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(f.name)
+      );
+      if (imageFiles.length > 0) {
+        try {
+          const ocrPages = await runBrowserSpatialOcr(imageFiles);
+          formData.append('ocrPages', JSON.stringify(ocrPages));
+        } catch {
+          // fallback to server OCR if browser WASM fails
+        }
+      }
       const res = await fetch('/api/parse-pdf', { method: 'POST', body: formData });
-      const data = await res.json();
+      const textBody = await res.text();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let data: any = {};
+      try {
+        data = JSON.parse(textBody);
+      } catch {
+        setPdfStatus({ loading: false, message: '', error: 'Server timed out parsing file. Please try again.' });
+        return;
+      }
       if (!res.ok) {
         setPdfStatus({ loading: false, message: '', error: data.error || 'Failed to parse CV file/image.' });
         return;

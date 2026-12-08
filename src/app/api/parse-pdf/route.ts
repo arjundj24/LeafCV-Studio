@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { inspectAndExtractImage, inspectAndExtractPdf } from '@/lib/pdfInspector';
+import { inspectAndExtractImage, inspectAndExtractPdf, PrecomputedOcrPage } from '@/lib/pdfInspector';
 import { BLANK_STUDENT_CV } from '@/lib/sampleData';
 import { smartMergeExtractedIntoCv } from '@/lib/cvUpgrader';
 
@@ -29,11 +29,20 @@ export async function POST(req: NextRequest) {
     }
 
     if (imageFiles.length > 0) {
+      let clientOcrPages: PrecomputedOcrPage[] | null = null;
+      const ocrPagesJson = formData.get('ocrPages');
+      if (typeof ocrPagesJson === 'string' && ocrPagesJson.trim()) {
+        try {
+          clientOcrPages = JSON.parse(ocrPagesJson);
+        } catch {
+          clientOcrPages = null;
+        }
+      }
       const imageBuffers: Buffer[] = [];
       for (const imgFile of imageFiles) {
         imageBuffers.push(Buffer.from(await imgFile.arrayBuffer()));
       }
-      parsedResults.push(await inspectAndExtractImage(imageBuffers));
+      parsedResults.push(await inspectAndExtractImage(imageBuffers, 1, clientOcrPages));
     }
 
     if (parsedResults.length === 0) {
