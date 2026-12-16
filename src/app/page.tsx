@@ -1,5 +1,7 @@
 'use client';
 
+import { mergeReferenceContent } from '@/lib/mergeReferenceContent';
+
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import JSZip from 'jszip';
 import {
@@ -62,7 +64,7 @@ import {
   resolveFormatConfig,
 } from '@/lib/latexGenerator';
 import { autoFixAtsFromExistingData, runAtsAudit } from '@/lib/atsAuditor';
-import { mergeProjectLists, smartMergeExtractedIntoCv, upgradeCvToAtsStandard } from '@/lib/cvUpgrader';
+import { mergeProjectLists, upgradeCvToAtsStandard } from '@/lib/cvUpgrader';
 import {
   STUDENT_ROLE_PRESETS,
   CS_COURSEWORK_CHIPS,
@@ -72,7 +74,7 @@ import {
   computeOnePageFitPatch,
 } from '@/lib/studentTools';
 import CVPreviewSheet, { PreviewFocusSection } from '@/components/CVPreviewSheet';
-import TemplateCatalog from '@/components/TemplateCatalog';
+import FormatThumbnail from '@/components/FormatThumbnail';
 import { runBrowserSpatialOcr } from '@/lib/clientOcr';
 
 type MainStep = 'setup' | 'edit' | 'export';
@@ -88,6 +90,8 @@ type EditorSection =
 
 export default function LeafCVStudio() {
   const [cv, setCv] = useState<CVData>(BLANK_STUDENT_CV);
+  const restoreRan = useRef(false);
+  const [cvHydrated, setCvHydrated] = useState(false);
   const [step, setStep] = useState<MainStep>('setup');
   const [section, setSection] = useState<EditorSection>('basics');
   const [showLatexModal, setShowLatexModal] = useState(false);
@@ -121,6 +125,8 @@ export default function LeafCVStudio() {
       detectedFormat?: CustomFormatConfig;
     }>
   >([]);
+  // One local, durable rollback point for the most recent content upload.
+  const [beforeCvUpload, setBeforeCvUpload] = useState<{cv: CVData; files: typeof importedFiles; hadUpload: boolean} | null>(null);
   const [replacingFileId, setReplacingFileId] = useState<string | null>(null);
   const replaceCvInputRef = useRef<HTMLInputElement | null>(null);
   const cloneFormatInputRef = useRef<HTMLInputElement | null>(null);
@@ -290,39 +296,10 @@ export default function LeafCVStudio() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const applyExtractedPdfDataToCv = (ext: any, logoDataUrl?: string, alsoFormat?: CustomFormatConfig) => {
     if (alsoFormat) setHasExplicitCustomFormat(true);
-    const hadPreviousCvUpload = hasUserUploadedCv;
-    const hadImportedLinks = importedSources.length > 0;
     setHasUserUploadedCv(true);
-
     setCv((prev) => {
-      const startingCv: CVData = hadPreviousCvUpload
-        ? prev
-        : {
-            ...BLANK_STUDENT_CV,
-            template: prev.template,
-            customFormat: prev.customFormat,
-            customSections: prev.customSections,
-            sectionTitles: prev.sectionTitles,
-            hiddenSections: prev.hiddenSections,
-            basics: {
-              ...BLANK_STUDENT_CV.basics,
-              fullName:
-                hadImportedLinks && prev.basics.fullName !== 'YOUR FULL NAME'
-                  ? prev.basics.fullName
-                  : BLANK_STUDENT_CV.basics.fullName,
-              githubUrl:
-                hadImportedLinks && !prev.basics.githubUrl.includes('yourusername') ? prev.basics.githubUrl : '',
-              linkedinUrl:
-                hadImportedLinks && !prev.basics.linkedinUrl.includes('yourprofile') ? prev.basics.linkedinUrl : '',
-              leetcodeUrl: hadImportedLinks ? prev.basics.leetcodeUrl : '',
-              portfolioUrl: hadImportedLinks ? prev.basics.portfolioUrl : '',
-              extraLinks: hadImportedLinks ? prev.basics.extraLinks || [] : [],
-            },
-            projects: prev.projects.filter((p) => p.id.startsWith('gh-')),
-            achievements: prev.achievements.filter((a) => a.id.startsWith('ach-imp-')),
-          };
-
-      return smartMergeExtractedIntoCv(startingCv, ext || {}, logoDataUrl, alsoFormat);
+      const merged = mergeReferenceContent(prev, ext || {});
+      return alsoFormat ? { ...merged, template: 'custom-studio', customFormat: alsoFormat } : merged;
     });
   };
 
@@ -350,6 +327,8 @@ export default function LeafCVStudio() {
         hiddenSections: prev.hiddenSections,
         basics: {
           ...BLANK_STUDENT_CV.basics,
+          showLogo: prev.basics.showLogo,
+          logoDataUrl: prev.basics.logoDataUrl,
           fullName:
             hadImportedLinks && prev.basics.fullName !== 'YOUR FULL NAME'
               ? prev.basics.fullName
@@ -382,17 +361,10 @@ export default function LeafCVStudio() {
 
       if (nextFiles.length === 0) return cleanBase;
       let acc = cleanBase;
-      const allowOldCvCollegeLogo =
-        acc.template !== 'custom-studio' || acc.customFormat?.headerAlign === 'split-logo';
       for (const item of nextFiles) {
-        acc = smartMergeExtractedIntoCv(
-          acc,
-          item.extracted || {},
-          allowOldCvCollegeLogo ? item.logoDataUrl : undefined,
-          undefined
-        );
+        acc = mergeReferenceContent(acc, item.extracted || {});
       }
-      return acc;
+      return { ...acc, template: prev.template, customFormat: prev.customFormat };
     });
   };
 
@@ -542,11 +514,14 @@ export default function LeafCVStudio() {
   };
 
   useEffect(() => {
+    if (restoreRan.current) return;
+    restoreRan.current = true;
     try {
       const saved = localStorage.getItem('leafcv_state_v2');
       if (saved) {
         const parsed = JSON.parse(saved) as Partial<CVData>;
-        if (parsed?.basics?.fullName) {
+        // An empty name is still a valid in-progress CV and must not discard other content.
+        if (typeof parsed?.basics?.fullName === 'string') {
           const mergedCustomSections = Array.isArray(parsed.customSections) ? parsed.customSections : [];
           const baseFmt: CustomFormatConfig = {
             ...DEFAULT_CUSTOM_FORMAT,
@@ -583,6 +558,13 @@ export default function LeafCVStudio() {
           });
         }
       }
+      const backupRaw = localStorage.getItem('leafcv_pre_import_backup_v1');
+      if (backupRaw) {
+        try {
+          const backup = JSON.parse(backupRaw);
+          if (backup?.cv?.basics && Array.isArray(backup.files) && typeof backup.hadUpload === 'boolean') setBeforeCvUpload(backup);
+        } catch { /* An invalid backup must never block normal CV restoration. */ }
+      }
       const savedKey = localStorage.getItem('leafcv_ai_key');
       if (savedKey) {
         setAiKey(savedKey);
@@ -598,6 +580,7 @@ export default function LeafCVStudio() {
     } catch {
       // ignore
     }
+    setCvHydrated(true);
 
     fetch('/api/ai-polish')
       .then((r) => r.json())
@@ -612,11 +595,29 @@ export default function LeafCVStudio() {
 
   useEffect(() => {
     try {
+      const pending = sessionStorage.getItem('leafcv_pending_format_v1');
+      if (!pending) return;
+      sessionStorage.removeItem('leafcv_pending_format_v1');
+      const selection = JSON.parse(pending);
+      const allowed = ['campus-emblem', 'jakes-ats', 'iit-placement', 'deedy-twocol', 'awesome-cv', 'custom-studio'];
+      if (!allowed.includes(selection.template)) return;
+      setCv(prev => ({ ...prev, template: selection.template, ...(selection.template === 'custom-studio' && selection.format ? {customFormat: selection.format} : {}) }));
+      if (selection.template === 'custom-studio' && selection.format) {
+        setHasExplicitCustomFormat(true);
+        setClonedFormatSourceName(String(selection.name || 'Selected format'));
+      }
+      setStep('setup');
+    } catch { /* Browser storage unavailable or selection invalid. */ }
+  }, []);
+
+  useEffect(() => {
+    if (!cvHydrated) return;
+    try {
       localStorage.setItem('leafcv_state_v2', JSON.stringify(cv));
     } catch {
       // ignore
     }
-  }, [cv]);
+  }, [cv, cvHydrated]);
 
   // Keep Google's SEO page title intact on Step 1 & Step 2, while cleanly switching <title> to the placement PDF filename during Step 3 / Ctrl+P printing!
   useEffect(() => {
@@ -1172,6 +1173,11 @@ export default function LeafCVStudio() {
       if (replaceTargetId) setReplacingFileId(null);
       return;
     }
+    if (!window.confirm('Importing a CV adds extracted details and keeps existing entered values where possible. Review the result; replacing or removing attachments can change imported details. Your selected format will stay the same. A local backup lets you undo the latest upload, including after reloading this browser. Continue?')) {
+      inputEl.value = '';
+      setReplacingFileId(null);
+      return;
+    }
     const isReplacing = Boolean(replaceTargetId);
     const isImg = files[0].type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(files[0].name);
     setPdfStatus({
@@ -1212,6 +1218,15 @@ export default function LeafCVStudio() {
         return;
       }
 
+      // Persist before mutating. If storage fails, stop rather than risk an irreversible import.
+      const backup = {cv, files: importedFiles, hadUpload: hasUserUploadedCv};
+      try {
+        localStorage.setItem('leafcv_pre_import_backup_v1', JSON.stringify(backup));
+      } catch {
+        setPdfStatus({loading: false, message: '', error: 'Could not save a recovery backup. Free browser storage or export your CV, then try again.'});
+        return;
+      }
+      setBeforeCvUpload(backup);
       const ext = data.extracted || {};
       const counts: string[] = [];
       if (ext.summary) counts.push('summary');
@@ -1222,7 +1237,6 @@ export default function LeafCVStudio() {
       if (ext.achievements?.length) counts.push(`${ext.achievements.length} achievements`);
       if (ext.softSkills) counts.push('core competencies');
       if (ext.currentFocus) counts.push('current focus');
-      if (data.extractedLogoDataUrl) counts.push('college logo');
 
       const labelNames = files.map((f) => f.name).join(', ');
       const newEntry = {
@@ -1260,11 +1274,9 @@ export default function LeafCVStudio() {
             : `Replaced "${oldEntry?.name || 'CV'}" with ${labelNames}!`
         );
       } else {
-        const allowOldCvCollegeLogo =
-          cv.template !== 'custom-studio' || cv.customFormat?.headerAlign === 'split-logo';
         applyExtractedPdfDataToCv(
           ext,
-          allowOldCvCollegeLogo ? data.extractedLogoDataUrl : undefined,
+          undefined, // Never copy an image/logo from a content-only reference.
           // NEVER overwrite template/format from Box 2 ("Upload YOUR Old CV") — Box 2 is strictly for personal details & projects, while Box 1 controls the visual format!
           undefined
         );
@@ -1959,8 +1971,9 @@ export default function LeafCVStudio() {
                       active ? 'border-emerald-600 ring-4 ring-emerald-50' : 'border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="w-full">
+                      <FormatThumbnail template={tpl.id} />
+                      <div className="flex items-center justify-between gap-2 mt-3 mb-1.5">
                         <span className="text-sm font-bold text-slate-900">{tpl.title}</span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
@@ -1977,12 +1990,16 @@ export default function LeafCVStudio() {
               })}
             </div>
 
-            <TemplateCatalog onSelect={(format, name) => {
-              setHasExplicitCustomFormat(true);
-              setClonedFormatSourceName(name);
-              setCv(prev => ({ ...prev, template: 'custom-studio', customFormat: format }));
-              showToast(`Applied ${name} format`);
-            }} />
+            {cvHydrated ? <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 space-y-3">
+              <div><h4 className="font-bold text-slate-900">Find your CV or resume format</h4><p className="text-sm text-slate-600">Search and preview formats for your career, experience and style.</p></div>
+              <div className="flex flex-wrap items-center gap-2">
+                <form action="/browse" method="get" className="flex flex-1 min-w-[220px] gap-2" onSubmit={e => { try { localStorage.setItem('leafcv_state_v2', JSON.stringify(cv)); } catch { e.preventDefault(); showToast('Could not save your CV in this browser. Please enable browser storage before browsing.'); } }}>
+                  <input name="q" aria-label="Search CV and resume formats" placeholder="Try college student resume" className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+                  <button type="submit" className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white">Search</button>
+                </form>
+                <a href="/browse" onClick={e => { try { localStorage.setItem('leafcv_state_v2', JSON.stringify(cv)); } catch { e.preventDefault(); showToast('Could not save your CV in this browser. Please enable browser storage before browsing.'); } }} className="rounded-xl border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800">Browse all formats →</a>
+              </div>
+            </div> : <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-slate-600">Restoring your CV before opening formats…</div>}
 
             {/* EXPANDABLE CUSTOM FORMAT STUDIO & FORMAT CLONER (Opens when 'custom-studio' is selected) */}
             {cv.template === 'custom-studio' && (
@@ -2700,6 +2717,17 @@ export default function LeafCVStudio() {
                       className="hidden"
                     />
                   </label>
+
+                  {beforeCvUpload && <button type="button" className="rounded-lg border border-amber-600 px-3 py-2 text-xs font-semibold text-amber-800" onClick={() => {
+                    if (!window.confirm('Restore the CV from before the latest upload? Changes made since then will be replaced.')) return;
+                    setCv(beforeCvUpload.cv);
+                    setImportedFiles(beforeCvUpload.files);
+                    setHasUserUploadedCv(beforeCvUpload.hadUpload);
+                    setPdfStatus({loading: false, message: 'Restored the CV from before the latest upload.'});
+                    try { localStorage.removeItem('leafcv_pre_import_backup_v1'); } catch { /* state is already restored */ }
+                    setBeforeCvUpload(null);
+                  }}>Undo latest CV upload</button>}
+                  <p className="text-xs text-slate-500">Review imported details for accuracy. A local backup lets you undo the latest upload, even after a reload. Clearing browser data removes this backup. Images and logos from the reference are not applied automatically.</p>
 
                   {/* Hidden single-file Replace Input for swapping a wrongly attached CV */}
                   <input

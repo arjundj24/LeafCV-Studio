@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { inspectAndExtractImage, inspectAndExtractPdf, PrecomputedOcrPage } from '@/lib/pdfInspector';
 import { BLANK_STUDENT_CV } from '@/lib/sampleData';
-import { smartMergeExtractedIntoCv } from '@/lib/cvUpgrader';
+import { mergeReferenceContent } from '@/lib/mergeReferenceContent';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
       if (r.extractedLogoDataUrl && !bestLogo) {
         bestLogo = r.extractedLogoDataUrl;
       }
-      mergedCv = smartMergeExtractedIntoCv(mergedCv, r.extractedData || {}, r.extractedLogoDataUrl, bestFormat);
+      mergedCv = mergeReferenceContent(mergedCv, r.extractedData || {});
     }
 
     const upgradedExtracted = {
@@ -99,7 +99,7 @@ export async function POST(req: NextRequest) {
       isCanva: anyCanva,
       isImageOcr: imageFiles.length > 0 && pdfFiles.length === 0,
       producer: producers.join(' + '),
-      detectedFormat: mergedCv.customFormat || bestFormat,
+      detectedFormat: bestFormat,
       extractedLogoDataUrl: mergedCv.basics.logoDataUrl || bestLogo,
       extracted: upgradedExtracted,
     });

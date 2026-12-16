@@ -327,6 +327,19 @@ function generateFlexibleSingleColumnLatex(cv: CVData, fmt: CustomFormatConfig, 
     sectionTitleFormat = `\\titleformat{\\section}{\\large\\bfseries\\color{AccentColor}}{}{0em}{}`;
   }
 
+  // Keep custom source heading arrangements consistent between editor and LaTeX.
+  if (fmt.sectionHeadingLayout === 'centered-lines') {
+    // titlesec appends the heading to the final command. Stretch equal leaders on
+    // either side so the text remains centered even when its length changes.
+    sectionTitleFormat = `\\newcommand{\\leafsectionlines}[1]{\\makebox[\\linewidth]{\\leaders\\hrule height .55ex depth -.4ex\\hfill\\hspace{.7em}#1\\hspace{.7em}\\leaders\\hrule height .55ex depth -.4ex\\hfill}}\n\\titleformat{\\section}[block]{${headingFontCmd}}{}{0em}{\\leafsectionlines}`;
+  } else if (fmt.sectionHeadingLayout === 'centered') {
+    sectionTitleFormat = `\\titleformat{\\section}[block]{${headingFontCmd}\\filcenter}{}{0em}{}`;
+  } else if (fmt.sectionHeadingLayout === 'left-no-rule') {
+    sectionTitleFormat = `\\titleformat{\\section}{${headingFontCmd}}{}{0em}{}`;
+  } else if (fmt.sectionHeadingLayout === 'left-leading-rule') {
+    sectionTitleFormat = `\\titleformat{\\section}{${headingFontCmd}}{}{0em}{\\rule[.4ex]{1.7cm}{.7pt}\\hspace{.7em}}`;
+  }
+
   const contact1: string[] = [];
   if (b.email) contact1.push(`\\extlink{mailto:${b.email.trim()}}{${escapeLatex(b.email.trim())}}`);
   if (b.secondaryEmail) contact1.push(`\\extlink{mailto:${b.secondaryEmail.trim()}}{${escapeLatex(b.secondaryEmail.trim())}}`);
@@ -367,7 +380,7 @@ function generateFlexibleSingleColumnLatex(cv: CVData, fmt: CustomFormatConfig, 
 \\end{center}`;
   } else {
     headerTex = `${useLogo ? '\\begin{minipage}[c]{0.74\\textwidth}' : '\\begin{minipage}[c]{\\textwidth}'}
-  {\\fontsize{22}{26}\\selectfont\\textbf{${displayLatexName}}}\\\\[6pt]
+  {\\fontsize{22}{26}\\selectfont\\textbf{${fmt.nameUsesAccent ? `\\textcolor{AccentColor}{${displayLatexName}}` : displayLatexName}}}\\\\[6pt]
   ${showCollegeSubtitle ? `{\\normalsize ${escapeLatex(b.collegeOrTitle)}}\\\\[3pt]\n  ` : ''}{\\small
     ${contact1.join(' \\textemdash\\ ')}${contact2 ? `\\\\[2pt]\n    ${contact2}` : ''}${
       extraDetailsTex ? `\\\\[2pt]\n    {\\footnotesize ${extraDetailsTex}}` : ''
@@ -421,6 +434,11 @@ ${cv.education
             .map((d) => `  \\item ${escapeLatex(d)}`)
             .join('\n')}\n\\end{itemize}`
         : '';
+    if (fmt.dateGutter) {
+      return `\\begin{tabularx}{\\textwidth}{@{} >{\\raggedleft\\arraybackslash}p{.20\\textwidth} @{}p{.03\\textwidth} X @{}}
+{\\footnotesize ${escapeLatex(e.period)}} & & \\textbf{${escapeLatex(e.institution)}}${e.degree?.trim() ? `, ${escapeLatex(e.degree)}` : ''}${e.score?.trim() ? ` \\textbar\\ ${escapeLatex(e.score)}` : ''}${bulletTex} \\\\[4pt]
+\\end{tabularx}`;
+    }
     return fmt.educationStyle === 'stacked'
       ? `\\noindent\\textbf{${escapeLatex(e.institution)}} \\hfill ${escapeLatex(e.period)}\\\\[1pt]
 ${escapeLatex(e.degree)}${e.score?.trim() ? ` \\textemdash\\ \\textbf{${escapeLatex(e.score)}}` : ''}\\par\\vspace{3pt}${bulletTex}`
@@ -443,6 +461,12 @@ ${escapeLatex(e.degree)}${e.score?.trim() ? ` \\textemdash\\ \\textbf{${escapeLa
                 .filter((bl) => bl.trim())
                 .map((bl) => `  \\item ${escapeLatex(bl)}`)
                 .join('\n');
+              if (fmt.dateGutter) {
+                const details = `${escapeLatex(ex.role)}${ex.company ? `, ${escapeLatex(ex.company)}` : ''}${ex.location ? ` -- ${escapeLatex(ex.location)}` : ''}${ex.linkUrl ? ` \\extlink{${cleanUrl(ex.linkUrl)}}{Link}` : ''}`;
+                return `\\begin{tabularx}{\\textwidth}{@{} >{\\raggedleft\\arraybackslash}p{.20\\textwidth} @{}p{.03\\textwidth} X @{}}
+{\\footnotesize ${escapeLatex(ex.period)}} & & \\textbf{${details}}${bullets ? `\n\\begin{itemize}[leftmargin=0.22in, topsep=1pt, itemsep=1.5pt, parsep=0pt]\n\\small\n${bullets}\n\\end{itemize}` : ''} \\\\[4pt]
+\\end{tabularx}`;
+              }
               const rightParts = [
                 ex.period ? escapeLatex(ex.period) : '',
                 ex.linkUrl ? `\\extlink{${cleanUrl(ex.linkUrl)}}{Link}` : '',

@@ -30,6 +30,7 @@ export type PreviewFocusSection =
 
 interface CVPreviewSheetProps {
   cv: CVData;
+  thumbnail?: boolean;
   activeSection?: PreviewFocusSection;
   editable?: boolean;
   onChangeCv?: React.Dispatch<React.SetStateAction<CVData>>;
@@ -112,6 +113,7 @@ function InlineEditable({
 
 export default function CVPreviewSheet({
   cv,
+  thumbnail = false,
   activeSection,
   editable = false,
   onChangeCv,
@@ -123,6 +125,7 @@ export default function CVPreviewSheet({
     return (
       <TwoColumnPreview
         cv={cv}
+        thumbnail={thumbnail}
         fmt={fmt}
         activeSection={activeSection}
         editable={editable}
@@ -134,6 +137,7 @@ export default function CVPreviewSheet({
   return (
     <FlexibleSingleColumnPreview
       cv={cv}
+      thumbnail={thumbnail}
       fmt={fmt}
       activeSection={activeSection}
       editable={editable}
@@ -145,6 +149,7 @@ export default function CVPreviewSheet({
 
 interface InnerPreviewProps {
   cv: CVData;
+  thumbnail: boolean;
   fmt: CustomFormatConfig;
   activeSection?: PreviewFocusSection;
   editable: boolean;
@@ -154,6 +159,7 @@ interface InnerPreviewProps {
 
 function FlexibleSingleColumnPreview({
   cv,
+  thumbnail,
   fmt,
   activeSection,
   editable,
@@ -376,7 +382,7 @@ function FlexibleSingleColumnPreview({
             value={displayFullName}
             onFocusSection={focusBasics}
             onChange={(v) => onChangeCv?.((p) => ({ ...p, basics: { ...p.basics, fullName: v } }))}
-            style={{ color: cv.template === 'awesome-cv' ? accent : '#141414' }}
+            style={{ color: cv.template === 'awesome-cv' || fmt.nameUsesAccent ? accent : '#141414' }}
             className="text-[27px] font-semibold tracking-tight leading-tight mb-1.5 block"
           />
           {!fmt.hideCollegeSubtitle && (b.collegeOrTitle || editable) && (
@@ -530,6 +536,22 @@ function FlexibleSingleColumnPreview({
         onChange={onRename}
       />
     );
+
+    if (fmt.sectionHeadingLayout) {
+      const layout = fmt.sectionHeadingLayout;
+      return (
+        <div className="mb-1.5 flex items-center gap-2">
+          {(layout === 'centered-lines' || layout === 'left-leading-rule') && (
+            <span aria-hidden="true" className={layout === 'left-leading-rule' ? 'w-16 shrink-0' : 'flex-1'} style={{ borderBottom: `1px solid ${accent}` }} />
+          )}
+          <h2 style={{ color: accent }} className={`${headingCaseClass} ${layout === 'centered' ? 'flex-1 text-center' : ''}`}>
+            {titleEl}
+          </h2>
+          {layout === 'centered-lines' && <span aria-hidden="true" className="flex-1" style={{ borderBottom: `1px solid ${accent}` }} />}
+          {actionBtns}
+        </div>
+      );
+    }
 
     if (fmt.sectionRule === 'shaded-box') {
       return (
@@ -954,7 +976,9 @@ function FlexibleSingleColumnPreview({
           ) : (
             <div className={fmt.educationStyle === 'stacked' ? 'space-y-2' : 'space-y-1.5'}>
               {cv.education.map((edu) => (
-                <div key={edu.id}>
+                <div key={edu.id} className={fmt.dateGutter ? 'grid grid-cols-[minmax(70px,21%)_minmax(0,1fr)] gap-x-3' : ''}>
+                  {fmt.dateGutter && <InlineEditable editable={editable} value={edu.period} onFocusSection={() => onSelectSection?.('education')} onChange={(v) => onChangeCv?.((p) => ({...p, education: p.education.map(x => x.id === edu.id ? {...x, period: v} : x)}))} className="text-right text-[11px] text-[#555]" />}
+                  <div className="min-w-0">
                   {fmt.educationStyle === 'stacked' ? (
                     <>
                       <div className="flex flex-wrap justify-between items-baseline gap-2">
@@ -970,7 +994,7 @@ function FlexibleSingleColumnPreview({
                           }
                           className="font-bold text-[#141414]"
                         />
-                        <InlineEditable
+                        {!fmt.dateGutter && <InlineEditable
                           editable={editable}
                           value={edu.period}
                           onFocusSection={() => onSelectSection?.('education')}
@@ -981,7 +1005,7 @@ function FlexibleSingleColumnPreview({
                             }))
                           }
                           className="text-right text-[#222]"
-                        />
+                        />}
                       </div>
                       <div className="text-[#1c1c1c]">
                         <InlineEditable
@@ -1041,7 +1065,7 @@ function FlexibleSingleColumnPreview({
                             }))
                           }
                         />{' '}
-                        |{' '}
+                        {!fmt.dateGutter && <> |{' '}
                         <InlineEditable
                           editable={editable}
                           value={edu.period}
@@ -1052,7 +1076,7 @@ function FlexibleSingleColumnPreview({
                               education: p.education.map((x) => (x.id === edu.id ? { ...x, period: v } : x)),
                             }))
                           }
-                        />{' '}
+                        />{' '}</>}
                         |{' '}
                         <strong className="font-bold">
                           <InlineEditable
@@ -1116,6 +1140,7 @@ function FlexibleSingleColumnPreview({
                       )}
                     </ul>
                   )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1154,7 +1179,9 @@ function FlexibleSingleColumnPreview({
           )}
           <div className="space-y-2.5">
             {cv.experience.map((ex) => (
-              <div key={ex.id}>
+              <div key={ex.id} className={fmt.dateGutter ? 'grid grid-cols-[minmax(70px,21%)_minmax(0,1fr)] gap-x-3' : ''}>
+                {fmt.dateGutter && <InlineEditable editable={editable} value={ex.period} onFocusSection={() => onSelectSection?.('experience')} onChange={(v) => onChangeCv?.((p) => ({...p, experience: p.experience.map(x => x.id === ex.id ? {...x, period: v} : x)}))} className="text-right text-[11px] text-[#555]" />}
+                <div className="min-w-0">
                 <div className="flex justify-between items-baseline gap-2">
                   <div>
                     <InlineEditable
@@ -1184,7 +1211,7 @@ function FlexibleSingleColumnPreview({
                       className="italic text-[#333]"
                     />
                   </div>
-                  <InlineEditable
+                  {!fmt.dateGutter && <InlineEditable
                     editable={editable}
                     placeholder="Dates"
                     value={ex.period}
@@ -1196,7 +1223,7 @@ function FlexibleSingleColumnPreview({
                       }))
                     }
                     className="text-[11.5px] text-[#444] shrink-0"
-                  />
+                  />}
                 </div>
                 <ul className={`${listMarkerClass} mt-0.5 space-y-0.5`}>
                   {ex.bullets.map((bl, idx) =>
@@ -1262,6 +1289,7 @@ function FlexibleSingleColumnPreview({
                     )
                   )}
                 </ul>
+                </div>
               </div>
             ))}
           </div>
@@ -1799,7 +1827,7 @@ function FlexibleSingleColumnPreview({
 
   return (
     <div
-      id="cv-print-sheet"
+      id={thumbnail ? undefined : "cv-print-sheet"}
       className={`bg-white text-[#141414] shadow-2xl mx-auto w-[794px] min-h-[1122px] ${padClass} ${fontClass}`}
     >
       {renderHeader()}
@@ -1810,6 +1838,7 @@ function FlexibleSingleColumnPreview({
 
 function TwoColumnPreview({
   cv,
+  thumbnail,
   fmt,
   activeSection,
   editable,
@@ -2592,7 +2621,7 @@ function TwoColumnPreview({
   const isBannerHeader = Boolean(fmt.headerBannerBg);
 
   return (
-    <div id="cv-print-sheet" className={`bg-white text-slate-900 shadow-2xl mx-auto w-[794px] min-h-[1122px] ${padClass} ${fontClass} ${fontSizeClass} ${lineSpacingClass}`}>
+    <div id={thumbnail ? undefined : "cv-print-sheet"} className={`bg-white text-slate-900 shadow-2xl mx-auto w-[794px] min-h-[1122px] ${padClass} ${fontClass} ${fontSizeClass} ${lineSpacingClass}`}>
       <div
         onClick={() => onSelectSection?.('basics')}
         style={

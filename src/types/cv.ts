@@ -29,6 +29,9 @@ export interface CustomFormatConfig {
   sectionRule: 'thick-gray' | 'thin-line' | 'double-line' | 'dashed-line' | 'accent-bar' | 'shaded-box' | 'none';
   ruleThickness?: 'thin' | 'medium' | 'thick';
   headerDivider?: boolean; // Optional horizontal rule directly below header block
+  sectionHeadingLayout?: 'centered' | 'centered-lines' | 'left-no-rule' | 'left-leading-rule';
+  dateGutter?: boolean; // Render dates left of education/experience entries
+  nameUsesAccent?: boolean; // Color a left-aligned name with the theme accent
   nameCase?: 'uppercase' | 'titlecase'; // 'ARJUN DEV J' vs 'Arjun Dev J'
   headingCase?: 'uppercase' | 'titlecase'; // 'INTRODUCTION' vs 'Introduction'
   headingIcons?: boolean; // Outline icons beside section headings (Skills, Summary, Experience, Education, Projects...)

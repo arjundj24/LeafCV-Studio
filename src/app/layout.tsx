@@ -13,7 +13,8 @@ const geistMono = localFont({
   weight: '100 900',
 });
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://leafcv-studio.onrender.com').replace(/\/+$/, '');
+const IS_VERCEL_PREVIEW = process.env.VERCEL_ENV === 'preview';
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://leaf-cv-studio.vercel.app').replace(/\/+$/, '');
 
 export const viewport: Viewport = {
   themeColor: '#059669',
@@ -47,11 +48,11 @@ export const metadata: Metadata = {
     canonical: SITE_URL,
   },
   robots: {
-    index: true,
-    follow: true,
+    index: !IS_VERCEL_PREVIEW,
+    follow: !IS_VERCEL_PREVIEW,
     googleBot: {
-      index: true,
-      follow: true,
+      index: !IS_VERCEL_PREVIEW,
+      follow: !IS_VERCEL_PREVIEW,
       'max-image-preview': 'large',
       'max-snippet': -1,
     },

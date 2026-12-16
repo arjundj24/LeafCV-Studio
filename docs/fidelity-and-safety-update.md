@@ -1,0 +1,15 @@
+# Format fidelity and import safety update
+
+## Implemented and tested in sandbox
+
+- Moderncv imports now set a `dateGutter` appearance flag. Education and experience dates appear left of their content in the browser print preview and in compiled LaTeX PDFs. A geometry test uses a fictional reference and validates positions in both outputs. This is not an exact implementation of every Moderncv feature: project dates, header, heading positions, typography and long/multi-page cases can still differ.
+- Reference CV extraction no longer runs the automatic ATS upgrader on the content-import path. That upgrader could inject an unrelated computer-science summary or skills. The new conservative merge retains existing entered scalar values, removes untouched starter rows, adds non-identical parsed rows, and does not automatically apply reference artwork. Parser extraction can still be imperfect; users should check results. Explicit actions elsewhere in the app may still use the ATS upgrader.
+- Before an upload mutates CV data, the app stores a one-step pre-import backup in browser localStorage. It blocks the import if that backup cannot be stored. Undo requires confirmation and restores after reload in the same browser. Clearing site data removes the backup. Attachment replacement/removal can change imported data; undo is limited to the most recent upload, not a full version history.
+- Tested one fictional text-PDF upload against all 17 selectable formats. Tested cancellation, preservation of existing manually entered basics and modified starter rows, user logo, and undo after reload. Tested Moderncv browser-print and Tectonic compiled-PDF geometry. Tested source index fallback and all RenderCV import response allowlists. Production-mode sandbox build passed with image optimization warnings.
+
+## Remaining release gates
+
+- Complete individual rights, screenshots, fonts, privacy and hotlink review; root MIT or package metadata alone is not blanket permission. See `catalogue-rights-review.md` and the catalogue repository's license evidence report. 160 themes have a directory LICENSE with the same MIT blob; of the 53 without one, 29 declare MIT in package metadata and 24 omit that field. Inheritance and third-party rights are unresolved.
+- Review visual fidelity for other styles, extreme content, projects, custom sections, long multi-page documents, image/OCR inputs and other browsers. Source designs remain approximate.
+- Publish the catalogue updates to a test branch first; public main currently lacks `extensions.json` and `jsonresume.json`. To build a preview against a public branch, set `NEXT_PUBLIC_CATALOG_BASE` at build time to the trusted raw GitHub branch URL (no trailing slash), then test end-to-end. The app allows only known manifest names and locally implemented source adapters. The sandbox preview uses `/catalogue-sandbox` and is not a test of the published GitHub branch. Do not expose a non-public branch through a public raw URL or put credentials in this public build variable.
+- No branch was pushed and no Vercel/production deployment was made.
