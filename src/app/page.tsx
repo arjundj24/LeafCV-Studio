@@ -72,6 +72,7 @@ import {
   computeOnePageFitPatch,
 } from '@/lib/studentTools';
 import CVPreviewSheet, { PreviewFocusSection } from '@/components/CVPreviewSheet';
+import TemplateCatalog from '@/components/TemplateCatalog';
 import { runBrowserSpatialOcr } from '@/lib/clientOcr';
 
 type MainStep = 'setup' | 'edit' | 'export';
@@ -1975,6 +1976,13 @@ export default function LeafCVStudio() {
                 );
               })}
             </div>
+
+            <TemplateCatalog onSelect={(format, name) => {
+              setHasExplicitCustomFormat(true);
+              setClonedFormatSourceName(name);
+              setCv(prev => ({ ...prev, template: 'custom-studio', customFormat: format }));
+              showToast(`Applied ${name} format`);
+            }} />
 
             {/* EXPANDABLE CUSTOM FORMAT STUDIO & FORMAT CLONER (Opens when 'custom-studio' is selected) */}
             {cv.template === 'custom-studio' && (
