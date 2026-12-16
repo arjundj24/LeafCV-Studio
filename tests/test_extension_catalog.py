@@ -58,4 +58,15 @@ with sync_playwright() as p:
     first=page.locator('section[aria-label="JSON Resume themes"] img').first;first.wait_for(timeout=30000)
     assert first.get_attribute('src')=='/catalogue-sandbox/previews/example.png', first.get_attribute('src')
     print('PASS reviewed image path follows selected catalogue branch/base')
+    page.close()
+
+    page=browser.new_page(); snapshot=json.loads((ROOT/'public/catalogue-sandbox/jsonresume.json').read_text())
+    snapshot['themes'][0]['leafcvPreset']='json-first-role' # wrong theme cannot grant itself selection
+    page.route('**/catalogue-sandbox/jsonresume.json',lambda r:serve(r,snapshot))
+    load(page);page.get_by_label('Filter by source').select_option('jsonresume');page.get_by_label('Filter by availability').select_option('selectable')
+    page.get_by_role('heading',name='Academic Classic',exact=True).wait_for(timeout=30000)
+    section=page.locator('section[aria-label="JSON Resume themes"]')
+    assert section.locator('article').count()==3
+    assert section.get_by_role('heading',name='Abstract Margin',exact=True).count()==0
+    print('PASS unknown theme/preset pair rejected')
     page.close();browser.close()

@@ -35,7 +35,9 @@ function readExtensionIndex(value: unknown): EnabledSources {
 }
 type Preset = 'developer' | 'classic';
 type Upstream = { id: string; name: string; description: string; imageUrl: string; sourceUrl: string; importable: boolean };
-type JsonTheme = {id: string; name: string; sourceUrl: string; previewUrl?: string; attribution?: string; licenseUrl?: string};
+type JsonPreset = 'json-harvard-classic' | 'json-first-role' | 'json-academic-classic';
+const JSON_PRESETS: Record<string, JsonPreset> = {'harvard-classic':'json-harvard-classic', 'first-role':'json-first-role', 'academic-classic':'json-academic-classic'};
+type JsonTheme = {id: string; name: string; sourceUrl: string; previewUrl?: string; attribution?: string; licenseUrl?: string; preset?: JsonPreset};
 function readJsonCatalog(data: unknown): JsonTheme[] {
   if (!data || typeof data !== 'object') throw new Error('Invalid catalogue');
   const d = data as {schemaVersion?: unknown; source?: unknown; themes?: unknown};
@@ -47,6 +49,7 @@ function readJsonCatalog(data: unknown): JsonTheme[] {
     const expected = `https://github.com/jsonresume/jsonresume.org/tree/master/packages/themes/jsonresume-theme-${v.id}`;
     if (v.sourceUrl !== expected) return [];
     const item: JsonTheme = {id: v.id, name: v.name, sourceUrl: expected};
+    if (Object.prototype.hasOwnProperty.call(JSON_PRESETS, v.id) && v.leafcvPreset === JSON_PRESETS[v.id]) item.preset = JSON_PRESETS[v.id];
     if (v.sourcePreviewUrl === `https://jsonresume.org/img/themes/${v.id}.webp`) { item.previewUrl = v.sourcePreviewUrl as string; item.attribution = 'Original preview from JSON Resume'; item.licenseUrl = 'https://github.com/jsonresume/jsonresume.org/blob/master/LICENSE'; }
     const p = v.preview && typeof v.preview === 'object' ? v.preview as Record<string, unknown> : null;
     if (v.licenseStatus === 'reviewed' && p && typeof p.path === 'string' && /^previews\/[a-z0-9-]+\.(png|jpg|jpeg|webp)$/.test(p.path) && typeof p.attribution === 'string' && p.attribution.length > 0 && p.attribution.length < 500 && typeof p.licenseUrl === 'string' && /^https:\/\//.test(p.licenseUrl)) {
@@ -74,6 +77,13 @@ function formatFor(preset: Preset): CustomFormatConfig {
     sectionOrder: ['education', 'experience', 'projects', 'skills', 'summary', 'achievements', 'competencies', 'currentFocus'] };
 }
 
+function jsonFormatFor(preset: JsonPreset): CustomFormatConfig {
+  const base: CustomFormatConfig = {...DEFAULT_CUSTOM_FORMAT, layoutColumns: 'single', headerAlign: 'left', fontFamily: 'sans', accentColor: '#204d79', sectionRule: 'thin-line', sectionHeadingLayout: 'left-no-rule', headingCase: 'titlecase', density: 'balanced', hideCollegeSubtitle: false, sectionOrder: ['summary','education','projects','experience','skills','achievements','competencies','currentFocus']};
+  if (preset === 'json-harvard-classic') return {...base, headerAlign: 'center', fontFamily: 'serif', accentColor: '#111111', sectionHeadingLayout: undefined, sectionRule: 'thin-line', headingCase: 'uppercase', sectionOrder: ['summary','experience','education','projects','skills','achievements','competencies','currentFocus']};
+  if (preset === 'json-academic-classic') return {...base, fontFamily: 'serif', sectionHeadingLayout: undefined, sectionRule: 'thin-line', dateGutter: true, nameUsesAccent: true, sectionOrder: ['summary','education','experience','projects','skills','achievements','competencies','currentFocus']};
+  return base;
+}
+
 export default function TemplateCatalog({ onSelect, onBuiltin, initialSearch = '' }: { onSelect: (format: CustomFormatConfig, name: string) => void; onBuiltin: (template: TemplateId) => void; initialSearch?: string }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
@@ -91,7 +101,7 @@ export default function TemplateCatalog({ onSelect, onBuiltin, initialSearch = '
   const [search, setSearch] = useState(initialSearch);
   const [searchDraft, setSearchDraft] = useState(initialSearch);
   useEffect(() => { setSearch(initialSearch); setSearchDraft(initialSearch); }, [initialSearch]);
-  const [preview, setPreview] = useState<{ title: string; template?: TemplateId; format?: CustomFormatConfig; imageUrl?: string; upstreamId?: string; sourceOnly?: boolean } | null>(null);
+  const [preview, setPreview] = useState<{ title: string; template?: TemplateId; format?: CustomFormatConfig; imageUrl?: string; upstreamId?: string; sourceOnly?: boolean; sourcePreviewSelectable?: boolean } | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reload, setReload] = useState(0);
   const [selected, setSelected] = useState('');
@@ -200,7 +210,7 @@ export default function TemplateCatalog({ onSelect, onBuiltin, initialSearch = '
   const builtMatches = builtins.filter(e => (sourceFilter === 'all' || sourceFilter === 'leafcv') && accessFilter !== 'source-only' && inCareer([e.title, e.description, ...e.tags]) && inStyle([e.title, e.description, ...e.tags]) && formatMatches(query, [e.title, e.description, ...e.tags]));
   const upstreamMatches = upstream.filter(e => (sourceFilter === 'all' || sourceFilter === 'rendercv') && (accessFilter === 'all' || (accessFilter === 'selectable' ? e.importable : !e.importable)) && inCareer([e.name, e.description, ...(upstreamTags[e.id] || [])]) && inStyle([e.name, e.description, ...(upstreamTags[e.id] || [])]) && formatMatches(query, [e.name, e.description, 'rendercv', ...(upstreamTags[e.id] || [])]));
   const matches = entries.filter(e => (sourceFilter === 'all' || sourceFilter === 'curated') && accessFilter !== 'source-only' && inCareer([e.name, e.description, ...e.tags]) && inStyle([e.name, e.description, ...e.tags]) && formatMatches(query, [e.name, e.description, e.sourceName, ...e.tags, ...(e.preset === 'developer' ? ['student','college'] : ['student','college','academic'])]));
-  const jsonMatches = jsonThemes.filter(e => (sourceFilter === 'all' || sourceFilter === 'jsonresume') && accessFilter !== 'selectable' && inCareer([e.id, e.name]) && inStyle([e.id, e.name]) && formatMatches(query, [e.id, e.name, 'JSON Resume']));
+  const jsonMatches = jsonThemes.filter(e => (sourceFilter === 'all' || sourceFilter === 'jsonresume') && (accessFilter === 'all' || (accessFilter === 'selectable' ? Boolean(e.preset) : !e.preset)) && inCareer([e.id, e.name]) && inStyle([e.id, e.name]) && formatMatches(query, [e.id, e.name, 'JSON Resume']));
   if (!mounted) return <section aria-label="External template catalogue" role="status" className="rounded-2xl border border-emerald-200 bg-white p-5 text-sm text-slate-500">Loading formats…</section>;
   return <section className="rounded-2xl border border-emerald-200 bg-white p-5 space-y-4" aria-label="External template catalogue">
     <div><h3 className="font-bold text-slate-900">Find your format</h3>
@@ -261,17 +271,17 @@ export default function TemplateCatalog({ onSelect, onBuiltin, initialSearch = '
     </div>}
     {(sourceFilter === 'all' || sourceFilter === 'jsonresume') && <section className="border-t border-slate-200 pt-4 space-y-3" aria-label="JSON Resume themes">
       <h4 className="font-semibold text-slate-900">Discover from JSON Resume</h4>
-      <p className="text-xs text-slate-600">Themes from the JSON Resume open-source repository. Source-only: import is not yet supported. Images are linked from JSON Resume. Image and asset rights must be reviewed before public release.</p>
+      <p className="text-xs text-slate-600">Themes from the JSON Resume open-source repository. Some have independently built LeafCV approximations; other themes are source-only. Source images and assets require rights review before public release.</p>
       {jsonState === 'loading' && <p role="status" className="text-sm text-slate-500">Checking JSON Resume…</p>}
       {jsonState === 'error' && <p role="status" className="text-sm text-amber-700">JSON Resume is unavailable right now. Other sources are unaffected.</p>}
       {sources && !sources.jsonresume && <p className="text-sm text-slate-500">This source is disabled in the catalogue index.</p>}
-      {sources?.jsonresume && jsonState === 'ready' && <><p role="status" className="text-xs text-slate-500">{jsonOrigin === 'catalogue' ? 'Loaded from catalogue snapshot.' : 'Catalogue snapshot unavailable; showing live discovery fallback.'}</p><p className="text-xs text-slate-500">{jsonMatches.length} matching source-only themes</p>
+      {sources?.jsonresume && jsonState === 'ready' && <><p role="status" className="text-xs text-slate-500">{jsonOrigin === 'catalogue' ? 'Loaded from catalogue snapshot.' : 'Catalogue snapshot unavailable; showing live discovery fallback.'}</p><p className="text-xs text-slate-500">{jsonMatches.length} matching themes</p>
         {jsonMatches.length === 0 && <p className="text-sm text-slate-500">No matching JSON Resume themes.</p>}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">{jsonMatches.slice(0, visibleCount).map(item => <article key={item.id} className="rounded-xl border border-slate-200 p-4 space-y-2">
-          {item.previewUrl ? <><img src={item.previewUrl} alt={`Source preview of ${item.name}`} loading="lazy" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }} className="w-full h-56 object-contain bg-slate-100 rounded-lg" /><button type="button" onClick={() => setPreview({title: item.name, imageUrl: item.previewUrl, sourceOnly: true})} className="rounded-lg border px-3 py-2 text-sm">View preview</button><p className="text-xs text-slate-500">{item.attribution} · <a className="underline" href={item.licenseUrl} target="_blank" rel="noopener noreferrer">License</a></p></> : <div className="rounded-lg bg-slate-100 py-6 text-center text-xs text-slate-500">Source preview unavailable</div>}
+          {item.previewUrl ? <><img src={item.previewUrl} alt={`Source preview of ${item.name}`} loading="lazy" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }} className="w-full h-56 object-contain bg-slate-100 rounded-lg" /><button type="button" onClick={() => setPreview({title: item.name, imageUrl: item.previewUrl, sourceOnly: true, sourcePreviewSelectable: Boolean(item.preset)})} className="rounded-lg border px-3 py-2 text-sm">View preview</button><p className="text-xs text-slate-500">{item.attribution} · <a className="underline" href={item.licenseUrl} target="_blank" rel="noopener noreferrer">License</a></p></> : <div className="rounded-lg bg-slate-100 py-6 text-center text-xs text-slate-500">Source preview unavailable</div>}
           <h5 className="font-semibold text-slate-900">{item.name}</h5><p className="text-sm text-slate-600">JSON Resume community theme</p>
           <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" className="inline-block text-sm text-emerald-700 underline">View original source ↗</a>
-          <p className="text-xs text-slate-500">Source only · import not yet supported</p>
+          {item.preset ? <div className="space-y-2"><p className="text-xs text-amber-700">Approximate LeafCV mapping · may differ from the original</p><div className="flex flex-wrap gap-2"><button type="button" className="rounded-lg border px-3 py-2 text-sm" onClick={() => setPreview({title: `${item.name} — LeafCV approximation`, template:'custom-studio', format: jsonFormatFor(item.preset!)})}>View LeafCV version</button><button type="button" className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white" onClick={() => onSelect(jsonFormatFor(item.preset!), `${item.name} — JSON Resume approximation`)}>Use approximate format</button></div></div> : <p className="text-xs text-slate-500">Source only · import not yet supported</p>}
         </article>)}</div>
         {visibleCount < jsonMatches.length && <button type="button" onClick={() => setVisibleCount(n => n + 24)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold">Show more themes</button>}
       </>}
@@ -280,9 +290,9 @@ export default function TemplateCatalog({ onSelect, onBuiltin, initialSearch = '
       <div role="dialog" aria-modal="true" aria-label={`${preview.title} preview`} className="bg-white rounded-2xl p-5 w-full max-w-xl max-h-[90vh] overflow-auto space-y-3" onClick={e => e.stopPropagation()}>
         <div className="flex justify-between gap-3"><h3 className="font-bold">{preview.title}</h3><button type="button" onClick={() => setPreview(null)} className="underline">Close</button></div>
         {preview.imageUrl ? <img src={preview.imageUrl} alt={`Original preview of ${preview.title}`} className="w-full h-auto" referrerPolicy="no-referrer" /> : <FormatThumbnail template={preview.template!} format={preview.format} large />}
-        <p className="text-xs text-slate-500">{preview.sourceOnly ? 'Source preview only; this theme cannot yet be applied in LeafCV.' : preview.imageUrl ? 'Original source example; LeafCV will create an approximate layout without importing its personal details.' : 'LeafCV preview with sample content.'}</p>
+        <p className="text-xs text-slate-500">{preview.sourceOnly ? (preview.sourcePreviewSelectable ? 'Original source preview. A separate approximate LeafCV version is available on the card.' : 'Source preview only; this theme cannot yet be applied in LeafCV.') : preview.imageUrl ? 'Original source example; LeafCV will create an approximate layout without importing its personal details.' : 'LeafCV preview with sample content.'}</p>
         {importError && <p role="alert" className="text-sm text-rose-700">{importError}</p>}
-        {preview.sourceOnly ? <p className="text-sm text-slate-500">Source only · import not yet supported.</p> : preview.upstreamId ? (() => {
+        {preview.sourceOnly ? <p className="text-sm text-slate-500">{preview.sourcePreviewSelectable ? 'Close this preview to view or select the approximate LeafCV version.' : 'Source only · import not yet supported.'}</p> : preview.upstreamId ? (() => {
           const item = upstream.find(e => e.id === preview.upstreamId);
           return item?.importable ? <button type="button" disabled={importing !== null} onClick={() => importSource(item)} className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{importing ? 'Analyzing source…' : 'Analyze & use format'}</button> : <p className="text-sm text-slate-500">LeafCV import not yet supported.</p>;
         })() : <button type="button" onClick={() => { if (preview.format) onSelect(preview.format, preview.title); else if (preview.template) onBuiltin(preview.template); }} className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white">Select this format</button>}
