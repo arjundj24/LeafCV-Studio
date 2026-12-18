@@ -1769,6 +1769,7 @@ export default function LeafCVStudio() {
             </div>
           )}
 
+          <a href="/account" className="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold hover:bg-slate-50">Account</a>
           <button
             onClick={() => setShowLatexModal(true)}
             className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition"

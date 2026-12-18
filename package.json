@@ -9,6 +9,8 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@supabase/ssr": "0.10.2",
+    "@supabase/supabase-js": "2.102.1",
     "jpeg-js": "^0.4.4",
     "jszip": "^3.10.2",
     "lucide-react": "^1.87.0",

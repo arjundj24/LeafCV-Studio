@@ -1,0 +1,48 @@
+'use client';
+import { createBrowserClient } from '@supabase/ssr';
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { publicAuthConfig } from '@/lib/supabase/publicConfig';
+
+type Session = {configured:boolean; authenticated:boolean; email?:string|null};
+export default function AccountPage() {
+  const [session,setSession]=useState<Session|null>(null);
+  const [email,setEmail]=useState('');
+  const [message,setMessage]=useState('');
+  const [busy,setBusy]=useState(false);
+  const refresh=useCallback(async()=>{
+    try {const r=await fetch('/api/account/session',{cache:'no-store'});if(!r.ok)throw Error();setSession(await r.json());}
+    catch {setMessage('Unable to check sign-in. Please try again.');}
+  },[]);
+  useEffect(()=>{void refresh();if(new URLSearchParams(window.location.search).get('result')==='error')setMessage('Sign-in could not be completed. Please try again.');},[refresh]);
+  const getClient=()=>{const c=publicAuthConfig();return c ? createBrowserClient(c.url,c.key) : null;};
+  async function signIn(method:'email'|'google') {
+    const client=getClient();if(!client)return;
+    setBusy(true);setMessage('');
+    try {
+      const redirectTo=new URL('/auth/callback',window.location.origin).toString();
+      const result=method==='email'
+        ? await client.auth.signInWithOtp({email:email.trim(),options:{emailRedirectTo:redirectTo}})
+        : await client.auth.signInWithOAuth({provider:'google',options:{redirectTo}});
+      if(result.error) setMessage('Could not start sign-in. Check the configuration and try again.');
+      else if(method==='email')setMessage('If this address can sign in, check your email for a sign-in link. Open it on this device and browser.');
+    } catch {setMessage('Could not connect to sign-in. Please try again.');}
+    finally {setBusy(false);}
+  }
+  async function signOut(){
+    const client=getClient();if(!client)return;setBusy(true);
+    try {const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;await refresh();setMessage('Signed out on this device. Your locally saved CV was not deleted.');}
+    catch {setMessage('Could not sign out. Please try again.');}finally {setBusy(false);}
+  }
+  return <main className="min-h-screen bg-slate-50 px-5 py-10"><div className="mx-auto max-w-lg space-y-5 rounded-2xl border bg-white p-7 shadow-sm">
+    <Link href="/" className="text-sm text-emerald-700 underline">← Back to LeafCV</Link>
+    <h1 className="text-2xl font-bold text-slate-900">CareerLeaf account</h1>
+    <p className="text-sm text-slate-600">Sign-in is being prepared for export tracking. Your existing CV remains in this browser; signing in does not upload it.</p>
+    {!session ? <p role="status">Checking account settings…</p> : !session.configured ? <div className="space-y-3"><p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Account sign-in is not configured in this environment yet. These options are a preview and cannot be used until setup is complete.</p><button type="button" disabled className="w-full rounded-xl border px-4 py-3 text-sm font-semibold opacity-50">Continue with Google</button><label htmlFor="preview-email" className="block text-sm font-semibold">Email address</label><input id="preview-email" type="email" disabled placeholder="Sign-in setup required" className="w-full rounded-lg border px-3 py-2 opacity-50" /><button type="button" disabled className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white opacity-50">Email me a sign-in link</button></div> : session.authenticated ? <><p className="text-sm">Signed in{session.email ? ` as ${session.email}` : ''}.</p><button onClick={signOut} disabled={busy} className="rounded-lg border px-4 py-2 text-sm font-semibold">Sign out on this device</button></> : <>
+      <button type="button" onClick={()=>void signIn('google')} disabled={busy || process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED !== 'true'} className="w-full rounded-xl border px-4 py-3 text-sm font-semibold disabled:opacity-50">Continue with Google</button>
+      {process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED !== 'true' && <p className="text-xs text-slate-500">Google sign-in is not configured yet.</p>}
+      <form onSubmit={e=>{e.preventDefault();void signIn('email');}} className="space-y-3"><label htmlFor="account-email" className="block text-sm font-semibold">Email address</label><input id="account-email" type="email" required autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} className="w-full rounded-lg border px-3 py-2" /><button type="submit" disabled={busy} className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">Email me a sign-in link</button></form>
+    </>}
+    {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
+  </div></main>;
+}
