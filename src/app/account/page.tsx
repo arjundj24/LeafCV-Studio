@@ -1,7 +1,7 @@
 'use client';
 import { createBrowserClient } from '@supabase/ssr';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { publicAuthConfig } from '@/lib/supabase/publicConfig';
 
 type Session = {configured:boolean; authenticated:boolean; email?:string|null};
@@ -10,11 +10,29 @@ export default function AccountPage() {
   const [email,setEmail]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
+  const refreshSequence=useRef(0);
   const refresh=useCallback(async()=>{
-    try {const r=await fetch('/api/account/session',{cache:'no-store'});if(!r.ok)throw Error();setSession(await r.json());}
-    catch {setMessage('Unable to check sign-in. Please try again.');}
+    const sequence=++refreshSequence.current;
+    try {
+      const r=await fetch('/api/account/session',{cache:'no-store'});
+      if(!r.ok)throw Error();
+      const latest:Session=await r.json();
+      if(sequence!==refreshSequence.current)return;
+      setSession(latest);
+      if(latest.authenticated)setMessage('');
+    } catch {if(sequence===refreshSequence.current)setMessage('Unable to check sign-in. Please try again.');}
   },[]);
-  useEffect(()=>{void refresh();if(new URLSearchParams(window.location.search).get('result')==='error')setMessage('Sign-in could not be completed. Please try again.');},[refresh]);
+  useEffect(()=>{
+    void refresh();
+    if(new URLSearchParams(window.location.search).get('result')==='error')setMessage('Sign-in could not be completed. Please try again.');
+    // Cookies may change in another tab; revalidate with the server when this
+    // tab becomes active again. Do not trust a browser event as authentication.
+    const recheck=()=>{if(document.visibilityState==='visible')void refresh();};
+    window.addEventListener('focus',recheck);
+    window.addEventListener('pageshow',recheck);
+    document.addEventListener('visibilitychange',recheck);
+    return ()=>{refreshSequence.current++;window.removeEventListener('focus',recheck);window.removeEventListener('pageshow',recheck);document.removeEventListener('visibilitychange',recheck);};
+  },[refresh]);
   const getClient=()=>{const c=publicAuthConfig();return c ? createBrowserClient(c.url,c.key) : null;};
   async function signIn(method:'email'|'google') {
     const client=getClient();if(!client)return;
