@@ -8,6 +8,8 @@ type Session = {configured:boolean; authenticated:boolean; email?:string|null};
 export default function AccountPage() {
   const [session,setSession]=useState<Session|null>(null);
   const [email,setEmail]=useState('');
+  const [requestedEmail,setRequestedEmail]=useState('');
+  const [code,setCode]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
   const refreshSequence=useRef(0);
@@ -43,8 +45,19 @@ export default function AccountPage() {
         ? await client.auth.signInWithOtp({email:email.trim(),options:{emailRedirectTo:redirectTo}})
         : await client.auth.signInWithOAuth({provider:'google',options:{redirectTo}});
       if(result.error) setMessage('Could not start sign-in. Check the configuration and try again.');
-      else if(method==='email')setMessage('If this address can sign in, check your email for a sign-in link. Open it on this device and browser.');
+      else if(method==='email'){setRequestedEmail(email.trim());setCode('');setMessage('If this address can sign in, check your email. Enter the code below if one is provided.');}
     } catch {setMessage('Could not connect to sign-in. Please try again.');}
+    finally {setBusy(false);}
+  }
+  async function verifyCode() {
+    const client=getClient();if(!client || !requestedEmail)return;
+    setBusy(true);setMessage('');
+    try {
+      const {error}=await client.auth.verifyOtp({email:requestedEmail,token:code.trim(),type:'email'});
+      if(error){setMessage('That code is invalid or expired. Check the newest email or request another code.');return;}
+      setCode('');
+      await refresh();
+    } catch {setMessage('Could not verify the code. Please try again.');}
     finally {setBusy(false);}
   }
   async function signOut(){
@@ -56,10 +69,11 @@ export default function AccountPage() {
     <Link href="/" className="text-sm text-emerald-700 underline">← Back to LeafCV</Link>
     <h1 className="text-2xl font-bold text-slate-900">CareerLeaf account</h1>
     <p className="text-sm text-slate-600">Sign-in is being prepared for export tracking. Your existing CV remains in this browser; signing in does not upload it.</p>
-    {!session ? <p role="status">Checking account settings…</p> : !session.configured ? <div className="space-y-3"><p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Account sign-in is not configured in this environment yet. These options are a preview and cannot be used until setup is complete.</p><button type="button" disabled className="w-full rounded-xl border px-4 py-3 text-sm font-semibold opacity-50">Continue with Google</button><label htmlFor="preview-email" className="block text-sm font-semibold">Email address</label><input id="preview-email" type="email" disabled placeholder="Sign-in setup required" className="w-full rounded-lg border px-3 py-2 opacity-50" /><button type="button" disabled className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white opacity-50">Email me a sign-in link</button></div> : session.authenticated ? <><p className="text-sm">Signed in{session.email ? ` as ${session.email}` : ''}.</p><button onClick={signOut} disabled={busy} className="rounded-lg border px-4 py-2 text-sm font-semibold">Sign out on this device</button></> : <>
+    {!session ? <p role="status">Checking account settings…</p> : !session.configured ? <div className="space-y-3"><p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Account sign-in is not configured in this environment yet. These options are a preview and cannot be used until setup is complete.</p><button type="button" disabled className="w-full rounded-xl border px-4 py-3 text-sm font-semibold opacity-50">Continue with Google</button><label htmlFor="preview-email" className="block text-sm font-semibold">Email address</label><input id="preview-email" type="email" disabled placeholder="Sign-in setup required" className="w-full rounded-lg border px-3 py-2 opacity-50" /><button type="button" disabled className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white opacity-50">Send sign-in email</button></div> : session.authenticated ? <><p className="text-sm">Signed in{session.email ? ` as ${session.email}` : ''}.</p><button onClick={signOut} disabled={busy} className="rounded-lg border px-4 py-2 text-sm font-semibold">Sign out on this device</button></> : <>
       <button type="button" onClick={()=>void signIn('google')} disabled={busy || process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED !== 'true'} className="w-full rounded-xl border px-4 py-3 text-sm font-semibold disabled:opacity-50">Continue with Google</button>
       {process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED !== 'true' && <p className="text-xs text-slate-500">Google sign-in is not configured yet.</p>}
-      <form onSubmit={e=>{e.preventDefault();void signIn('email');}} className="space-y-3"><label htmlFor="account-email" className="block text-sm font-semibold">Email address</label><input id="account-email" type="email" required autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} className="w-full rounded-lg border px-3 py-2" /><button type="submit" disabled={busy} className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">Email me a sign-in link</button></form>
+      <form onSubmit={e=>{e.preventDefault();void signIn('email');}} className="space-y-3"><label htmlFor="account-email" className="block text-sm font-semibold">Email address</label><input id="account-email" type="email" required autoComplete="email" value={email} onChange={e=>{setEmail(e.target.value);setRequestedEmail('');setCode('');}} className="w-full rounded-lg border px-3 py-2" /><button type="submit" disabled={busy} className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">Send sign-in email</button></form>
+      {requestedEmail && <form onSubmit={e=>{e.preventDefault();void verifyCode();}} className="space-y-3 border-t border-slate-200 pt-4"><label htmlFor="account-code" className="block text-sm font-semibold">Email verification code</label><input id="account-code" type="text" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{4,12}" maxLength={12} value={code} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,''))} className="w-full rounded-lg border px-3 py-2" /><button type="submit" disabled={busy} className="w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">Verify code and sign in</button><p className="text-xs text-slate-500">Use the newest code sent to this email. Never share it with anyone.</p></form>}
     </>}
     {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
   </div></main>;
